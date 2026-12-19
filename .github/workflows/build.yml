@@ -43,6 +43,8 @@ jobs:
 
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
+              implementation("dev.rikka.shizuku:api:13.1.5")
+              implementation("dev.rikka.shizuku:provider:13.1.5")
           }
           CD_EOF_END
           mkdir -p app/src/main
@@ -50,11 +52,22 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <!-- Not granted on install. Grant once with: adb shell pm grant com.zequi.chargedisplay android.permission.BATTERY_STATS -->
+              <uses-permission android:name="android.permission.BATTERY_STATS" />
+
               <application
                   android:allowBackup="false"
                   android:icon="@drawable/ic_launcher"
                   android:label="Charge Display"
                   android:theme="@style/AppTheme">
+
+                  <provider
+                      android:name="rikka.shizuku.ShizukuProvider"
+                      android:authorities="${applicationId}.shizuku"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:multiprocess="false"
+                      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
                   <activity
                       android:name=".MainActivity"
@@ -236,6 +249,7 @@ jobs:
               private var soundPlayed = false
 
               private var failed = false
+              private var shizuku: ShizukuHelper? = null
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -306,6 +320,9 @@ jobs:
 
                   buildInfoGrid()
                   startWaitingAnimations()
+
+                  shizuku = ShizukuHelper(this) { healthPercentOk = true }
+                  shizuku?.start()
               }
 
               override fun onResume() {
@@ -325,6 +342,7 @@ jobs:
                   super.onDestroy()
                   chargeAnimators.forEach { it.cancel() }
                   waitAnimators.forEach { it.cancel() }
+                  shizuku?.stop()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -383,7 +401,11 @@ jobs:
                   val volts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000f
 
                   // Charging current. Some phones report microamps, others milliamps, and the sign varies.
-                  val rawInt = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                  val rawInt = try {
+                      bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                  } catch (_: Exception) {
+                      Int.MIN_VALUE
+                  }
                   val raw = if (rawInt == Int.MIN_VALUE) 0f else abs(rawInt.toFloat())
                   val amps = if (raw > 20000f) raw / 1_000_000f else raw / 1000f
                   val watts = volts * amps
@@ -418,7 +440,7 @@ jobs:
                   values[1].setTextColor(if (tempC > TEMP_WARN_C) RED else LIGHT)
                   values[2].text = String.format(Locale.getDefault(), "%.1f V", volts)
                   values[3].text = String.format(Locale.getDefault(), "%.1f A", amps)
-                  values[4].text = healthText(bm)
+                  values[4].text = healthText(bm, i)
                   values[5].text = cyclesText(i)
 
                   if (chargingShown) graph.push(amps)
@@ -436,12 +458,26 @@ jobs:
                   }
               }
 
-              private fun healthText(bm: BatteryManager): String {
-                  if (Build.VERSION.SDK_INT >= 34) {
-                      val h = bm.getIntProperty(10) // 10 = BATTERY_PROPERTY_STATE_OF_HEALTH (not public in SDK 34)
-                      if (h in 1..100) return "$h%"
+              private var healthPercentOk = Build.VERSION.SDK_INT >= 34
+
+              /** Health % needs a system permission on most phones; falls back to the health status word. */
+              private fun healthText(bm: BatteryManager, i: Intent): String {
+                  if (healthPercentOk) {
+                      try {
+                          val h = bm.getIntProperty(10) // 10 = BATTERY_PROPERTY_STATE_OF_HEALTH
+                          if (h in 1..100) return "$h%"
+                      } catch (_: Exception) {
+                          healthPercentOk = false   // not allowed for normal apps, don't ask again
+                      }
                   }
-                  return "—"
+                  return when (i.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
+                      BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+                      BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
+                      BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
+                      BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+                      BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Overvolt"
+                      else -> "—"
+                  }
               }
 
               private fun cyclesText(i: Intent): String {
@@ -582,6 +618,98 @@ jobs:
               }
 
               private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+          }
+          CD_EOF_END
+          mkdir -p app/src/main/java/com/zequi/chargedisplay
+          cat > app/src/main/java/com/zequi/chargedisplay/ShizukuHelper.kt <<'CD_EOF_END'
+          package com.zequi.chargedisplay
+
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.widget.Toast
+          import rikka.shizuku.Shizuku
+
+          /**
+           * If Shizuku is installed and running, asks for its permission (system dialog, once) and then
+           * uses it to grant this app the BATTERY_STATS permission, which unlocks the battery health %.
+           * If Shizuku is not available, nothing happens and the app works normally.
+           */
+          class ShizukuHelper(
+              private val activity: Activity,
+              private val onGranted: () -> Unit
+          ) {
+              private val perm = "android.permission.BATTERY_STATS"
+              private val requestCode = 4242
+              private var granting = false
+
+              private val binderListener = Shizuku.OnBinderReceivedListener { check() }
+              private val permListener = Shizuku.OnRequestPermissionResultListener { _, result ->
+                  if (result == PackageManager.PERMISSION_GRANTED) grant()
+              }
+
+              fun start() {
+                  if (hasPermission()) return
+                  try {
+                      Shizuku.addRequestPermissionResultListener(permListener)
+                      Shizuku.addBinderReceivedListenerSticky(binderListener)
+                  } catch (_: Throwable) {
+                  }
+              }
+
+              fun stop() {
+                  try {
+                      Shizuku.removeBinderReceivedListener(binderListener)
+                      Shizuku.removeRequestPermissionResultListener(permListener)
+                  } catch (_: Throwable) {
+                  }
+              }
+
+              private fun hasPermission(): Boolean =
+                  activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+
+              private fun check() {
+                  try {
+                      if (hasPermission() || Shizuku.isPreV11()) return
+                      if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                          grant()
+                      } else if (!Shizuku.shouldShowRequestPermissionRationale()) {
+                          Shizuku.requestPermission(requestCode)
+                      }
+                  } catch (_: Throwable) {
+                  }
+              }
+
+              private fun grant() {
+                  if (granting) return
+                  granting = true
+                  Thread {
+                      try {
+                          // Shizuku.newProcess is not public in recent API versions, so it is called by reflection
+                          val m = Shizuku::class.java.getDeclaredMethod(
+                              "newProcess",
+                              Array<String>::class.java,
+                              Array<String>::class.java,
+                              String::class.java
+                          )
+                          m.isAccessible = true
+                          val p = m.invoke(
+                              null,
+                              arrayOf("pm", "grant", activity.packageName, perm),
+                              null,
+                              null
+                          ) as Process
+                          p.waitFor()
+                      } catch (_: Throwable) {
+                      }
+                      activity.runOnUiThread {
+                          granting = false
+                          if (hasPermission()) {
+                              onGranted()
+                              Toast.makeText(activity, "Battery stats access granted", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }.start()
+              }
           }
           CD_EOF_END
           mkdir -p app/src/main/res/drawable
