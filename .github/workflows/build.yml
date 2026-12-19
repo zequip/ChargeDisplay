@@ -1,0 +1,838 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recreate project files
+        run: |
+          set -e
+          mkdir -p project && cd project
+          mkdir -p app
+          cat > app/build.gradle.kts <<'CD_EOF_END'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.zequi.chargedisplay"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.zequi.chargedisplay"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          CD_EOF_END
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="Charge Display"
+                  android:theme="@style/AppTheme">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+                      android:exported="true"
+                      android:excludeFromRecents="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          CD_EOF_END
+          mkdir -p app/src/main/java/com/zequi/chargedisplay
+          cat > app/src/main/java/com/zequi/chargedisplay/GraphView.kt <<'CD_EOF_END'
+          package com.zequi.chargedisplay
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.util.AttributeSet
+          import android.view.View
+          import kotlin.math.max
+
+          /** Edge-to-edge green line graph. Call push() once per sample (about 1 per second). */
+          class GraphView @JvmOverloads constructor(
+              context: Context,
+              attrs: AttributeSet? = null
+          ) : View(context, attrs) {
+
+              private val maxSamples = 60          // ~1 minute at 1 sample/second
+              private val minRange = 0.8f          // minimum amps shown on the Y axis, avoids amplifying noise
+              private val data = ArrayDeque<Float>()
+              private val line = Path()
+              private val area = Path()
+
+              private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFF97C459.toInt()
+                  style = Paint.Style.STROKE
+                  strokeWidth = 2.5f * resources.displayMetrics.density
+                  strokeJoin = Paint.Join.ROUND
+                  strokeCap = Paint.Cap.ROUND
+              }
+              private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFF97C459.toInt()
+                  alpha = 36
+                  style = Paint.Style.FILL
+              }
+
+              fun push(amps: Float) {
+                  data.addLast(amps)
+                  while (data.size > maxSamples) data.removeFirst()
+                  invalidate()
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  if (data.size < 2) return
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val lo = data.minOrNull() ?: return
+                  val hi = data.maxOrNull() ?: return
+                  val range = max(hi - lo, minRange)
+                  val mid = (hi + lo) / 2f
+                  val top = h * 0.12f
+                  val bottom = h * 0.88f
+                  val step = w / (maxSamples - 1)
+
+                  line.reset()
+                  area.reset()
+                  var firstX = 0f
+                  data.forEachIndexed { i, v ->
+                      val x = w - (data.size - 1 - i) * step
+                      val y = (top + bottom) / 2f - ((v - mid) / range) * (bottom - top)
+                      if (i == 0) {
+                          firstX = x
+                          line.moveTo(x, y)
+                          area.moveTo(x, y)
+                      } else {
+                          line.lineTo(x, y)
+                          area.lineTo(x, y)
+                      }
+                  }
+                  area.lineTo(w, h)
+                  area.lineTo(firstX, h)
+                  area.close()
+                  canvas.drawPath(area, fillPaint)
+                  canvas.drawPath(line, linePaint)
+              }
+          }
+          CD_EOF_END
+          mkdir -p app/src/main/java/com/zequi/chargedisplay
+          cat > app/src/main/java/com/zequi/chargedisplay/MainActivity.kt <<'CD_EOF_END'
+          package com.zequi.chargedisplay
+
+          import android.animation.Animator
+          import android.animation.ObjectAnimator
+          import android.animation.PropertyValuesHolder
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Typeface
+          import android.media.AudioAttributes
+          import android.media.RingtoneManager
+          import android.os.BatteryManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.text.format.DateFormat
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.view.animation.DecelerateInterpolator
+          import android.view.animation.LinearInterpolator
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.core.view.WindowInsetsControllerCompat
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.math.abs
+          import kotlin.math.roundToInt
+          import kotlin.random.Random
+
+          // ---------------------------------------------------------------------------
+          // Easy-to-tweak settings
+          // ---------------------------------------------------------------------------
+          private const val DIM_BRIGHTNESS = 0.05f            // 0.0 - 1.0 screen brightness while the app is open
+          private const val TEMP_WARN_C = 40f                // temperature turns red above this
+          private const val FULL_SOUND_DELAY_MS = 5 * 60 * 1000L  // sound this long after "fully charged"
+          private const val PIXEL_SHIFT_DP = 10              // AMOLED burn-in protection, shifts the layout every minute
+          private const val CLOCK_SIZE_RATIO = 0.38f         // clock text size as a fraction of screen width
+          private const val CLOCK_ROW_OVERLAP = -0.30f       // pulls the minutes row up under the hours row
+
+          private const val GREEN = 0xFF97C459.toInt()
+          private const val RED = 0xFFE24B4A.toInt()
+          private const val LIGHT = 0xFFD0D0D0.toInt()
+          private const val GRAY = 0xFF777777.toInt()
+
+          class MainActivity : Activity() {
+
+              private val handler = Handler(Looper.getMainLooper())
+              private val chargeAnimators = mutableListOf<Animator>()
+              private val waitAnimators = mutableListOf<Animator>()
+
+              private lateinit var content: View
+              private lateinit var date: TextView
+              private lateinit var clockH: TextView
+              private lateinit var clockM: TextView
+              private lateinit var idlePct: TextView
+              private lateinit var chargeRow: View
+              private lateinit var pctText: TextView
+              private lateinit var wattText: TextView
+              private lateinit var boltRing: View
+              private lateinit var bolt: View
+              private lateinit var orbit: View
+              private lateinit var plug: View
+              private lateinit var waiting: View
+              private lateinit var info: LinearLayout
+              private lateinit var graph: GraphView
+              private val values = mutableListOf<TextView>()   // 0 full in, 1 temp, 2 voltage, 3 current, 4 health, 5 cycles
+
+              private lateinit var hourFmt: SimpleDateFormat
+              private val minuteFmt = SimpleDateFormat("mm", Locale.getDefault())
+              private val dateFmt = SimpleDateFormat("MMM d, EEE", Locale.getDefault())
+
+              private var wasPlugged = false
+              private var chargingShown = false
+              private var fullSince = 0L
+              private var soundPlayed = false
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  WindowCompat.setDecorFitsSystemWindows(window, false)
+                  val lp = window.attributes
+                  lp.screenBrightness = DIM_BRIGHTNESS
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      lp.layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                  }
+                  window.attributes = lp
+
+                  setContentView(R.layout.activity_main)
+                  hideSystemBars()
+
+                  content = findViewById(R.id.content)
+                  date = findViewById(R.id.date)
+                  clockH = findViewById(R.id.clockH)
+                  clockM = findViewById(R.id.clockM)
+                  idlePct = findViewById(R.id.idlePct)
+                  chargeRow = findViewById(R.id.chargeRow)
+                  pctText = findViewById(R.id.pctText)
+                  wattText = findViewById(R.id.wattText)
+                  boltRing = findViewById(R.id.boltRing)
+                  bolt = findViewById(R.id.bolt)
+                  orbit = findViewById(R.id.orbit)
+                  plug = findViewById(R.id.plug)
+                  waiting = findViewById(R.id.waiting)
+                  info = findViewById(R.id.info)
+                  graph = findViewById(R.id.graph)
+
+                  hourFmt = SimpleDateFormat(
+                      if (DateFormat.is24HourFormat(this)) "HH" else "hh",
+                      Locale.getDefault()
+                  )
+
+                  val size = resources.displayMetrics.widthPixels * CLOCK_SIZE_RATIO
+                  for (t in listOf(clockH, clockM)) {
+                      t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+                      t.includeFontPadding = false
+                  }
+                  (clockM.layoutParams as LinearLayout.LayoutParams).topMargin = (size * CLOCK_ROW_OVERLAP).toInt()
+
+                  buildInfoGrid()
+                  startWaitingAnimations()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.post(tick)
+                  handler.postDelayed(pixelShift, 60_000L)
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  handler.removeCallbacks(tick)
+                  handler.removeCallbacks(pixelShift)
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  chargeAnimators.forEach { it.cancel() }
+                  waitAnimators.forEach { it.cancel() }
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus) hideSystemBars()
+              }
+
+              private fun hideSystemBars() {
+                  val c = WindowInsetsControllerCompat(window, window.decorView)
+                  c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  c.hide(WindowInsetsCompat.Type.systemBars())
+              }
+
+              // ----------------------------------------------------------------------
+              // Main loop, once per second
+              // ----------------------------------------------------------------------
+              private val tick = object : Runnable {
+                  override fun run() {
+                      update()
+                      handler.postDelayed(this, 1000L)
+                  }
+              }
+
+              private val pixelShift = object : Runnable {
+                  override fun run() {
+                      val max = dp(PIXEL_SHIFT_DP)
+                      content.animate()
+                          .translationX(Random.nextInt(-max, max + 1).toFloat())
+                          .translationY(Random.nextInt(-max, max + 1).toFloat())
+                          .setDuration(1500L)
+                          .start()
+                      handler.postDelayed(this, 60_000L)
+                  }
+              }
+
+              private fun update() {
+                  val now = Date()
+                  clockH.text = hourFmt.format(now)
+                  clockM.text = minuteFmt.format(now)
+                  date.text = dateFmt.format(now)
+
+                  val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+                  val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+
+                  val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                  val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                  val pct = if (level >= 0 && scale > 0) (level * 100f / scale).roundToInt() else 0
+                  val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                  val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                  val tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+                  val volts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000f
+
+                  // Charging current. Some phones report microamps, others milliamps, and the sign varies.
+                  val rawInt = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                  val raw = if (rawInt == Int.MIN_VALUE) 0f else abs(rawInt.toFloat())
+                  val amps = if (raw > 20000f) raw / 1_000_000f else raw / 1000f
+                  val watts = volts * amps
+
+                  idlePct.text = "$pct%"
+                  pctText.text = "$pct%"
+                  wattText.text = "${watts.roundToInt()} W"
+
+                  // Unplugged after having been plugged: close and leave no trace
+                  if (!plugged && wasPlugged) {
+                      finishAndRemoveTask()
+                      return
+                  }
+                  if (plugged) {
+                      wasPlugged = true
+                      if (!chargingShown) showCharging()
+                  }
+
+                  val isFull = plugged && (status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100)
+
+                  // Info grid
+                  val fullIn = when {
+                      isFull -> "Full"
+                      Build.VERSION.SDK_INT >= 28 -> {
+                          val ms = bm.computeChargeTimeRemaining()
+                          if (ms > 0) formatMinutes((ms / 60000L).toInt()) else "—"
+                      }
+                      else -> "—"
+                  }
+                  values[0].text = fullIn
+                  values[1].text = String.format(Locale.getDefault(), "%.1f °C", tempC)
+                  values[1].setTextColor(if (tempC > TEMP_WARN_C) RED else LIGHT)
+                  values[2].text = String.format(Locale.getDefault(), "%.1f V", volts)
+                  values[3].text = String.format(Locale.getDefault(), "%.1f A", amps)
+                  values[4].text = healthText(bm)
+                  values[5].text = cyclesText(i)
+
+                  if (chargingShown) graph.push(amps)
+
+                  // Sound, once, 5 minutes after fully charged
+                  if (isFull) {
+                      val t = SystemClock.elapsedRealtime()
+                      if (fullSince == 0L) fullSince = t
+                      if (!soundPlayed && t - fullSince >= FULL_SOUND_DELAY_MS) {
+                          soundPlayed = true
+                          playDoneSound()
+                      }
+                  } else {
+                      fullSince = 0L
+                  }
+              }
+
+              private fun healthText(bm: BatteryManager): String {
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      val h = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
+                      if (h in 1..100) return "$h%"
+                  }
+                  return "—"
+              }
+
+              private fun cyclesText(i: Intent): String {
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      val c = i.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)
+                      if (c > 0) return "$c"
+                  }
+                  return "—"
+              }
+
+              private fun formatMinutes(total: Int): String = "${total / 60}h ${total % 60}m"
+
+              private fun playDoneSound() {
+                  try {
+                      val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                      val r = RingtoneManager.getRingtone(this, uri) ?: return
+                      r.setAudioAttributes(
+                          AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                              .build()
+                      )
+                      r.play()
+                  } catch (_: Exception) {
+                  }
+              }
+
+              // ----------------------------------------------------------------------
+              // States and animations
+              // ----------------------------------------------------------------------
+              private fun showCharging() {
+                  chargingShown = true
+
+                  // waiting animation fades out and disappears completely
+                  waiting.animate().alpha(0f).setDuration(250L).withEndAction {
+                      waiting.visibility = View.GONE
+                      waitAnimators.forEach { it.cancel() }
+                  }.start()
+                  idlePct.visibility = View.GONE
+                  chargeRow.visibility = View.VISIBLE
+
+                  // info and graph slide in from the bottom
+                  slideIn(info, dp(260), 300L)
+                  slideIn(graph, dp(80), 450L)
+
+                  loop(bolt, chargeAnimators,
+                      PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.15f),
+                      PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.15f),
+                      duration = 900L, reverse = true
+                  )
+                  loop(boltRing, chargeAnimators,
+                      PropertyValuesHolder.ofFloat(View.SCALE_X, 0.6f, 1.7f),
+                      PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.6f, 1.7f),
+                      PropertyValuesHolder.ofFloat(View.ALPHA, 0.7f, 0f),
+                      duration = 1800L, reverse = false
+                  )
+              }
+
+              private fun slideIn(v: View, distance: Int, delay: Long) {
+                  v.translationY = distance.toFloat()
+                  v.alpha = 0f
+                  v.visibility = View.VISIBLE
+                  v.animate()
+                      .translationY(0f)
+                      .alpha(1f)
+                      .setStartDelay(delay)
+                      .setDuration(900L)
+                      .setInterpolator(DecelerateInterpolator(2f))
+                      .start()
+              }
+
+              private fun startWaitingAnimations() {
+                  loop(orbit, waitAnimators,
+                      PropertyValuesHolder.ofFloat(View.ROTATION, 0f, 360f),
+                      duration = 8000L, reverse = false, linear = true
+                  )
+                  loop(plug, waitAnimators,
+                      PropertyValuesHolder.ofFloat(View.ALPHA, 0.25f, 0.9f),
+                      duration = 1200L, reverse = true
+                  )
+              }
+
+              private fun loop(
+                  target: View,
+                  into: MutableList<Animator>,
+                  vararg props: PropertyValuesHolder,
+                  duration: Long,
+                  reverse: Boolean,
+                  linear: Boolean = false
+              ) {
+                  val a = ObjectAnimator.ofPropertyValuesHolder(target, *props)
+                  a.duration = duration
+                  a.repeatCount = ObjectAnimator.INFINITE
+                  a.repeatMode = if (reverse) ObjectAnimator.REVERSE else ObjectAnimator.RESTART
+                  if (linear) a.interpolator = LinearInterpolator()
+                  into.add(a)
+                  a.start()
+              }
+
+              // ----------------------------------------------------------------------
+              // Info grid (3 rows x 2 columns, centered text, no backgrounds)
+              // ----------------------------------------------------------------------
+              private fun buildInfoGrid() {
+                  val labels = listOf("Full in", "Temp", "Voltage", "Current", "Health", "Cycles")
+                  for (r in 0 until 3) {
+                      val row = LinearLayout(this)
+                      row.orientation = LinearLayout.HORIZONTAL
+                      val rp = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                      )
+                      if (r > 0) rp.topMargin = dp(22)
+                      row.layoutParams = rp
+                      for (c in 0 until 2) {
+                          val idx = r * 2 + c
+                          val cell = LinearLayout(this)
+                          cell.orientation = LinearLayout.VERTICAL
+                          cell.gravity = Gravity.CENTER_HORIZONTAL
+                          cell.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+                          val label = TextView(this)
+                          label.text = labels[idx]
+                          label.setTextColor(GRAY)
+                          label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+
+                          val value = TextView(this)
+                          value.text = "—"
+                          value.setTextColor(LIGHT)
+                          value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                          value.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+                          cell.addView(label)
+                          cell.addView(value)
+                          row.addView(cell)
+                          values.add(value)
+                      }
+                      info.addView(row)
+                  }
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+          }
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_bolt.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#97C459"
+                  android:pathData="M13,2L5,13H11L10,22L19,10H13Z" />
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#000000"
+                  android:pathData="M0,0h24v24h-24z" />
+              <path
+                  android:fillColor="#97C459"
+                  android:pathData="M13,3L6,13H11L10,21L18,10H13Z" />
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_plug.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#BDBDBD"
+                  android:pathData="M9,2h2v5h-2z M13,2h2v5h-2z M7,7h10v4c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5z M11,16h2v6h-2z" />
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ring_dashed.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <stroke
+                  android:width="1.5dp"
+                  android:color="#555555"
+                  android:dashWidth="5dp"
+                  android:dashGap="5dp" />
+              <solid android:color="#00000000" />
+          </shape>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ring_green.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <stroke android:width="1.5dp" android:color="#97C459" />
+              <solid android:color="#00000000" />
+          </shape>
+          CD_EOF_END
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/activity_main.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#000000">
+
+              <LinearLayout
+                  android:id="@+id/content"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:gravity="center_horizontal"
+                  android:orientation="vertical">
+
+                  <View
+                      android:layout_width="match_parent"
+                      android:layout_height="0dp"
+                      android:layout_weight="26" />
+
+                  <TextView
+                      android:id="@+id/date"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="#BDBDBD"
+                      android:textSize="20sp" />
+
+                  <TextView
+                      android:id="@+id/clockH"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:fontFamily="sans-serif-condensed"
+                      android:textColor="#BDBDBD"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:id="@+id/clockM"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:fontFamily="sans-serif-condensed"
+                      android:textColor="#BDBDBD"
+                      android:textStyle="bold" />
+
+                  <FrameLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="96dp"
+                      android:layout_marginTop="20dp">
+
+                      <TextView
+                          android:id="@+id/idlePct"
+                          android:layout_width="match_parent"
+                          android:layout_height="match_parent"
+                          android:gravity="center"
+                          android:textColor="#777777"
+                          android:textSize="24sp" />
+
+                      <LinearLayout
+                          android:id="@+id/chargeRow"
+                          android:layout_width="match_parent"
+                          android:layout_height="match_parent"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal"
+                          android:visibility="gone">
+
+                          <TextView
+                              android:id="@+id/pctText"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:gravity="end"
+                              android:textColor="#97C459"
+                              android:textSize="26sp" />
+
+                          <FrameLayout
+                              android:layout_width="76dp"
+                              android:layout_height="76dp">
+
+                              <View
+                                  android:id="@+id/boltRing"
+                                  android:layout_width="60dp"
+                                  android:layout_height="60dp"
+                                  android:layout_gravity="center"
+                                  android:background="@drawable/ring_green" />
+
+                              <ImageView
+                                  android:id="@+id/bolt"
+                                  android:layout_width="56dp"
+                                  android:layout_height="56dp"
+                                  android:layout_gravity="center"
+                                  android:contentDescription="Charging"
+                                  android:src="@drawable/ic_bolt" />
+                          </FrameLayout>
+
+                          <TextView
+                              android:id="@+id/wattText"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:gravity="start"
+                              android:textColor="#97C459"
+                              android:textSize="26sp" />
+                      </LinearLayout>
+                  </FrameLayout>
+
+                  <FrameLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="0dp"
+                      android:layout_marginBottom="64dp"
+                      android:layout_weight="74">
+
+                      <LinearLayout
+                          android:id="@+id/waiting"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:gravity="center_horizontal"
+                          android:orientation="vertical">
+
+                          <FrameLayout
+                              android:layout_width="84dp"
+                              android:layout_height="84dp">
+
+                              <View
+                                  android:id="@+id/orbit"
+                                  android:layout_width="77dp"
+                                  android:layout_height="77dp"
+                                  android:layout_gravity="center"
+                                  android:background="@drawable/ring_dashed" />
+
+                              <ImageView
+                                  android:id="@+id/plug"
+                                  android:layout_width="42dp"
+                                  android:layout_height="42dp"
+                                  android:layout_gravity="center"
+                                  android:contentDescription="Waiting for charger"
+                                  android:src="@drawable/ic_plug" />
+                          </FrameLayout>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="8dp"
+                              android:text="Waiting for charger"
+                              android:textColor="#777777"
+                              android:textSize="16sp" />
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:id="@+id/info"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:orientation="vertical"
+                          android:paddingLeft="24dp"
+                          android:paddingRight="24dp"
+                          android:visibility="invisible" />
+                  </FrameLayout>
+              </LinearLayout>
+
+              <com.zequi.chargedisplay.GraphView
+                  android:id="@+id/graph"
+                  android:layout_width="match_parent"
+                  android:layout_height="64dp"
+                  android:layout_gravity="bottom"
+                  android:visibility="invisible" />
+          </FrameLayout>
+          CD_EOF_END
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/styles.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:windowFullscreen">true</item>
+              </style>
+          </resources>
+          CD_EOF_END
+          cat > build.gradle.kts <<'CD_EOF_END'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          CD_EOF_END
+          cat > gradle.properties <<'CD_EOF_END'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          CD_EOF_END
+          cat > settings.gradle.kts <<'CD_EOF_END'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ChargeDisplay"
+          include(":app")
+          CD_EOF_END
+          echo "Project files:" && find . -type f | sort
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: project
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChargeDisplay-APK
+          path: project/app/build/outputs/apk/debug/app-debug.apk
