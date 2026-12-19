@@ -95,69 +95,156 @@ jobs:
           import android.view.View
           import kotlin.math.max
 
-          /** Edge-to-edge green line graph. Call push() once per sample (about 1 per second). */
+          /**
+           * Edge-to-edge graph: green = charging current (priority, drawn on top), red = battery temperature.
+           * Each line has its own scale so both stay visible. The light red fill only appears where the
+           * red line is above the green line; elsewhere only the red line is drawn.
+           * Call push() once per sample (about 1 per second).
+           */
           class GraphView @JvmOverloads constructor(
               context: Context,
               attrs: AttributeSet? = null
           ) : View(context, attrs) {
 
               private val maxSamples = 60          // ~1 minute at 1 sample/second
-              private val minRange = 0.8f          // minimum amps shown on the Y axis, avoids amplifying noise
-              private val data = ArrayDeque<Float>()
-              private val line = Path()
-              private val area = Path()
+              private val minRangeAmps = 0.8f      // minimum amps shown on the Y axis, avoids amplifying noise
+              private val minRangeTemp = 4f        // minimum degrees shown on the Y axis
 
-              private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val amps = ArrayDeque<Float>()
+              private val temps = ArrayDeque<Float>()
+
+              private val greenLine = Path()
+              private val greenArea = Path()
+              private val redLine = Path()
+              private val redArea = Path()
+
+              private val density = resources.displayMetrics.density
+
+              private val greenStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = 0xFF97C459.toInt()
                   style = Paint.Style.STROKE
-                  strokeWidth = 2.5f * resources.displayMetrics.density
+                  strokeWidth = 2.5f * density
                   strokeJoin = Paint.Join.ROUND
                   strokeCap = Paint.Cap.ROUND
               }
-              private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val greenFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   color = 0xFF97C459.toInt()
                   alpha = 36
                   style = Paint.Style.FILL
               }
+              private val redStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFE24B4A.toInt()
+                  alpha = 230
+                  style = Paint.Style.STROKE
+                  strokeWidth = 1.75f * density
+                  strokeJoin = Paint.Join.ROUND
+                  strokeCap = Paint.Cap.ROUND
+              }
+              private val redFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFE24B4A.toInt()
+                  alpha = 48
+                  style = Paint.Style.FILL
+              }
 
-              fun push(amps: Float) {
-                  data.addLast(amps)
-                  while (data.size > maxSamples) data.removeFirst()
+              fun push(ampsNow: Float, tempNow: Float) {
+                  amps.addLast(ampsNow)
+                  temps.addLast(tempNow)
+                  while (amps.size > maxSamples) {
+                      amps.removeFirst()
+                      temps.removeFirst()
+                  }
                   invalidate()
               }
 
               override fun onDraw(canvas: Canvas) {
-                  if (data.size < 2) return
+                  val n = amps.size
+                  if (n < 2) return
                   val w = width.toFloat()
                   val h = height.toFloat()
-                  val lo = data.minOrNull() ?: return
-                  val hi = data.maxOrNull() ?: return
+                  val step = w / (maxSamples - 1)
+                  val xs = FloatArray(n) { i -> w - (n - 1 - i) * step }
+                  val yg = scaled(amps, minRangeAmps, h)
+                  val yr = scaled(temps, minRangeTemp, h)
+
+                  greenLine.reset()
+                  greenArea.reset()
+                  redLine.reset()
+                  for (i in 0 until n) {
+                      if (i == 0) {
+                          greenLine.moveTo(xs[i], yg[i])
+                          redLine.moveTo(xs[i], yr[i])
+                      } else {
+                          greenLine.lineTo(xs[i], yg[i])
+                          redLine.lineTo(xs[i], yr[i])
+                      }
+                  }
+                  greenArea.addPath(greenLine)
+                  greenArea.lineTo(xs[n - 1], h)
+                  greenArea.lineTo(xs[0], h)
+                  greenArea.close()
+
+                  buildRedArea(xs, yr, yg, h)
+
+                  canvas.drawPath(redArea, redFill)       // light red, only where red is above green
+                  canvas.drawPath(greenArea, greenFill)   // green fill on top (mixes with red below the green line)
+                  canvas.drawPath(redLine, redStroke)
+                  canvas.drawPath(greenLine, greenStroke) // green line has priority
+              }
+
+              private fun scaled(d: ArrayDeque<Float>, minRange: Float, h: Float): FloatArray {
+                  val lo = d.minOrNull() ?: 0f
+                  val hi = d.maxOrNull() ?: 0f
                   val range = max(hi - lo, minRange)
                   val mid = (hi + lo) / 2f
                   val top = h * 0.12f
                   val bottom = h * 0.88f
-                  val step = w / (maxSamples - 1)
+                  return FloatArray(d.size) { i ->
+                      (top + bottom) / 2f - ((d[i] - mid) / range) * (bottom - top)
+                  }
+              }
 
-                  line.reset()
-                  area.reset()
-                  var firstX = 0f
-                  data.forEachIndexed { i, v ->
-                      val x = w - (data.size - 1 - i) * step
-                      val y = (top + bottom) / 2f - ((v - mid) / range) * (bottom - top)
+              /** Red area under the red line, only for the stretches where the red line is above the green one. */
+              private fun buildRedArea(xs: FloatArray, yr: FloatArray, yg: FloatArray, h: Float) {
+                  redArea.reset()
+                  var inRun = false
+                  var runStartX = 0f
+                  fun startRun(x: Float, y: Float) {
+                      redArea.moveTo(x, y)
+                      runStartX = x
+                      inRun = true
+                  }
+                  fun endRun(x: Float) {
+                      redArea.lineTo(x, h)
+                      redArea.lineTo(runStartX, h)
+                      redArea.close()
+                      inRun = false
+                  }
+                  for (i in xs.indices) {
+                      val pos = yr[i] < yg[i]   // smaller y = higher on screen
                       if (i == 0) {
-                          firstX = x
-                          line.moveTo(x, y)
-                          area.moveTo(x, y)
+                          if (pos) startRun(xs[0], yr[0])
+                          continue
+                      }
+                      val prevPos = yr[i - 1] < yg[i - 1]
+                      if (prevPos == pos) {
+                          if (pos) redArea.lineTo(xs[i], yr[i])
                       } else {
-                          line.lineTo(x, y)
-                          area.lineTo(x, y)
+                          // the lines cross somewhere between sample i-1 and i
+                          val d0 = yg[i - 1] - yr[i - 1]
+                          val d1 = yg[i] - yr[i]
+                          val t = d0 / (d0 - d1)
+                          val xc = xs[i - 1] + t * (xs[i] - xs[i - 1])
+                          val yc = yr[i - 1] + t * (yr[i] - yr[i - 1])
+                          if (prevPos) {
+                              redArea.lineTo(xc, yc)
+                              endRun(xc)
+                          } else {
+                              startRun(xc, yc)
+                              redArea.lineTo(xs[i], yr[i])
+                          }
                       }
                   }
-                  area.lineTo(w, h)
-                  area.lineTo(firstX, h)
-                  area.close()
-                  canvas.drawPath(area, fillPaint)
-                  canvas.drawPath(line, linePaint)
+                  if (inRun) endRun(xs[xs.size - 1])
               }
           }
           CD_EOF_END
@@ -221,7 +308,14 @@ jobs:
 
           // Long-press the screen to see this dump (helps finding the right health source on a new phone)
           private const val DEBUG_CMD =
-              "for d in battery bms; do p=/sys/class/power_supply/\$d; [ -d \$p ] || continue; echo \"== \$d\"; for f in \$p/*; do [ -f \$f ] && echo \"\$(basename \$f)=\$(head -c 60 \$f 2>/dev/null | tr '\\n' ' ')\"; done; done | head -n 160; echo '== dumpsys'; dumpsys battery | head -n 30"
+              "echo '== power_supply'; ls /sys/class/power_supply/ 2>&1 | head -n 20; " +
+              "echo '== battery files'; ls /sys/class/power_supply/battery/ 2>&1 | head -n 80; " +
+              "echo '== try'; for f in charge_full charge_full_design soh batt_soh cycle_count battery_cycle capacity; do echo \"\$f=\$(cat /sys/class/power_supply/battery/\$f 2>&1 | head -c 60)\"; done; " +
+              "echo '== batteryproperties'; dumpsys batteryproperties 2>&1 | head -n 40; " +
+              "echo '== batterystats'; dumpsys batterystats 2>&1 | grep -i -E 'capacity|health|cycle' | head -n 20; " +
+              "echo '== services'; service list 2>&1 | grep -i -E 'batt|power' | head -n 30; " +
+              "echo '== dumpsys -l'; dumpsys -l 2>&1 | grep -i -E 'batt|miui' | head -n 30; " +
+              "echo '== props'; getprop 2>&1 | grep -i -E 'batt|soh|cycle' | head -n 40"
 
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
@@ -455,7 +549,7 @@ jobs:
                   values[4].text = healthText(bm, i)
                   values[5].text = cyclesText(i)
 
-                  if (chargingShown) graph.push(amps)
+                  if (chargingShown) graph.push(amps, tempC)
 
                   // Sound once, 10 minutes after fully charged; screen off 5 minutes after that
                   if (isFull) {
