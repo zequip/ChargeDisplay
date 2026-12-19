@@ -97,8 +97,8 @@ jobs:
 
           /**
            * Edge-to-edge graph: green = charging current (priority, drawn on top), red = battery temperature.
-           * Each line has its own scale so both stay visible. The light red fill only appears where the
-           * red line is above the green line; elsewhere only the red line is drawn.
+           * Each line has its own scale so both stay visible. Both lines have a light fill underneath;
+           * where the fills overlap the colors mix, and where the lines overlap the green one wins.
            * Call push() once per sample (about 1 per second).
            */
           class GraphView @JvmOverloads constructor(
@@ -183,10 +183,14 @@ jobs:
                   greenArea.lineTo(xs[0], h)
                   greenArea.close()
 
-                  buildRedArea(xs, yr, yg, h)
+                  redArea.reset()
+                  redArea.addPath(redLine)
+                  redArea.lineTo(xs[n - 1], h)
+                  redArea.lineTo(xs[0], h)
+                  redArea.close()
 
-                  canvas.drawPath(redArea, redFill)       // light red, only where red is above green
-                  canvas.drawPath(greenArea, greenFill)   // green fill on top (mixes with red below the green line)
+                  canvas.drawPath(redArea, redFill)       // light red fill
+                  canvas.drawPath(greenArea, greenFill)   // light green fill on top, colors mix where they overlap
                   canvas.drawPath(redLine, redStroke)
                   canvas.drawPath(greenLine, greenStroke) // green line has priority
               }
@@ -201,50 +205,6 @@ jobs:
                   return FloatArray(d.size) { i ->
                       (top + bottom) / 2f - ((d[i] - mid) / range) * (bottom - top)
                   }
-              }
-
-              /** Red area under the red line, only for the stretches where the red line is above the green one. */
-              private fun buildRedArea(xs: FloatArray, yr: FloatArray, yg: FloatArray, h: Float) {
-                  redArea.reset()
-                  var inRun = false
-                  var runStartX = 0f
-                  fun startRun(x: Float, y: Float) {
-                      redArea.moveTo(x, y)
-                      runStartX = x
-                      inRun = true
-                  }
-                  fun endRun(x: Float) {
-                      redArea.lineTo(x, h)
-                      redArea.lineTo(runStartX, h)
-                      redArea.close()
-                      inRun = false
-                  }
-                  for (i in xs.indices) {
-                      val pos = yr[i] < yg[i]   // smaller y = higher on screen
-                      if (i == 0) {
-                          if (pos) startRun(xs[0], yr[0])
-                          continue
-                      }
-                      val prevPos = yr[i - 1] < yg[i - 1]
-                      if (prevPos == pos) {
-                          if (pos) redArea.lineTo(xs[i], yr[i])
-                      } else {
-                          // the lines cross somewhere between sample i-1 and i
-                          val d0 = yg[i - 1] - yr[i - 1]
-                          val d1 = yg[i] - yr[i]
-                          val t = d0 / (d0 - d1)
-                          val xc = xs[i - 1] + t * (xs[i] - xs[i - 1])
-                          val yc = yr[i - 1] + t * (yr[i] - yr[i - 1])
-                          if (prevPos) {
-                              redArea.lineTo(xc, yc)
-                              endRun(xc)
-                          } else {
-                              startRun(xc, yc)
-                              redArea.lineTo(xs[i], yr[i])
-                          }
-                      }
-                  }
-                  if (inRun) endRun(xs[xs.size - 1])
               }
           }
           CD_EOF_END
@@ -302,20 +262,15 @@ jobs:
           private const val CLOCK_SIZE_RATIO = 0.38f         // clock text size as a fraction of screen width
           private const val CLOCK_ROW_OVERLAP = -0.30f       // pulls the minutes row up under the hours row
 
-          // Reads battery capacity files through Shizuku (used to work out battery health %)
+          // Estimated battery health: learned capacity / design capacity, read from Android's battery statistics via Shizuku
           private const val HEALTH_CMD =
-              "for d in battery bms; do p=/sys/class/power_supply/\$d; [ -d \$p ] && echo \"\$d full=\$(cat \$p/charge_full 2>/dev/null) design=\$(cat \$p/charge_full_design 2>/dev/null) soh=\$(cat \$p/soh 2>/dev/null)\"; done"
+              "dumpsys batterystats 2>/dev/null | grep -E 'Capacity: [0-9]+,|Estimated battery capacity: ' | head -n 6"
 
           // Long-press the screen to see this dump (helps finding the right health source on a new phone)
           private const val DEBUG_CMD =
-              "echo '== power_supply'; ls /sys/class/power_supply/ 2>&1 | head -n 20; " +
-              "echo '== battery files'; ls /sys/class/power_supply/battery/ 2>&1 | head -n 80; " +
-              "echo '== try'; for f in charge_full charge_full_design soh batt_soh cycle_count battery_cycle capacity; do echo \"\$f=\$(cat /sys/class/power_supply/battery/\$f 2>&1 | head -c 60)\"; done; " +
-              "echo '== batteryproperties'; dumpsys batteryproperties 2>&1 | head -n 40; " +
-              "echo '== batterystats'; dumpsys batterystats 2>&1 | grep -i -E 'capacity|health|cycle' | head -n 20; " +
-              "echo '== services'; service list 2>&1 | grep -i -E 'batt|power' | head -n 30; " +
-              "echo '== dumpsys -l'; dumpsys -l 2>&1 | grep -i -E 'batt|miui' | head -n 30; " +
-              "echo '== props'; getprop 2>&1 | grep -i -E 'batt|soh|cycle' | head -n 40"
+              "echo '== capacity lines'; dumpsys batterystats 2>&1 | grep -i 'capacity' | head -n 15; " +
+              "echo '== settings'; for t in system global secure; do settings list \$t 2>&1 | grep -i -E 'batt|soh|health' | head -n 10; done; " +
+              "echo '== props'; getprop 2>&1 | grep -i -E 'batt|soh|cycle|health' | head -n 40"
 
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
@@ -581,7 +536,7 @@ jobs:
                           healthPercentOk = false   // not allowed for normal apps, don't ask again
                       }
                   }
-                  healthCache?.let { return "$it%" }
+                  healthCache?.let { return "~$it%" }
                   refreshSysfsHealth()
                   return when (i.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
                       BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
@@ -631,27 +586,28 @@ jobs:
                   return if (minutes in 1f..1440f) minutes.roundToInt() else -1
               }
 
+              private var healthRetryMs = 30_000L
+
               private fun refreshSysfsHealth() {
                   val now = SystemClock.elapsedRealtime()
-                  if (healthCache != null || now - healthLastTry < 30_000L) return
+                  if (healthCache != null || now - healthLastTry < healthRetryMs) return
                   healthLastTry = now
                   Thread {
                       val out = ShizukuHelper.runShell(HEALTH_CMD)
                       val p = if (out != null) parseHealth(out) else null
-                      if (p != null) runOnUiThread { healthCache = p }
+                      runOnUiThread {
+                          if (p != null) healthCache = p
+                          else healthRetryMs = if (out != null) 600_000L else 30_000L
+                      }
                   }.start()
               }
 
               private fun parseHealth(out: String): Int? {
-                  for (line in out.lines()) {
-                      val full = Regex("full=(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull()
-                      val design = Regex("design=(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull()
-                      val soh = Regex("soh=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
-                      if (full != null && design != null && design > 0) {
-                          val p = (full * 100.0 / design).roundToInt()
-                          if (p in 50..110) return minOf(p, 100)
-                      }
-                      if (soh != null && soh in 50..100) return soh
+                  val design = Regex("Capacity: (\\d+(?:\\.\\d+)?),").find(out)?.groupValues?.get(1)?.toDoubleOrNull()
+                  val est = Regex("Estimated battery capacity: (\\d+(?:\\.\\d+)?)").find(out)?.groupValues?.get(1)?.toDoubleOrNull()
+                  if (design != null && est != null && design > 0) {
+                      val p = (est * 100.0 / design).roundToInt()
+                      if (p in 50..110) return minOf(p, 100)
                   }
                   return null
               }
