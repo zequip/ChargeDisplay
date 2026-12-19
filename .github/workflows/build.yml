@@ -169,6 +169,8 @@ jobs:
           import android.animation.ObjectAnimator
           import android.animation.PropertyValuesHolder
           import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.pm.PackageManager
           import android.content.Intent
           import android.content.IntentFilter
           import android.graphics.Typeface
@@ -190,6 +192,7 @@ jobs:
           import android.view.animation.LinearInterpolator
           import android.widget.ImageView
           import android.widget.LinearLayout
+          import android.widget.ScrollView
           import android.widget.TextView
           import androidx.core.view.WindowCompat
           import androidx.core.view.WindowInsetsCompat
@@ -206,10 +209,19 @@ jobs:
           // ---------------------------------------------------------------------------
           private const val DIM_BRIGHTNESS = 0.05f            // 0.0 - 1.0 screen brightness while the app is open
           private const val TEMP_WARN_C = 40f                // temperature turns red above this
-          private const val FULL_SOUND_DELAY_MS = 5 * 60 * 1000L  // sound this long after "fully charged"
+          private const val FULL_SOUND_DELAY_MS = 10 * 60 * 1000L        // sound this long after "fully charged"
+          private const val SCREEN_OFF_AFTER_SOUND_MS = 5 * 60 * 1000L   // screen turns off this long after the sound
           private const val PIXEL_SHIFT_DP = 10              // AMOLED burn-in protection, shifts the layout every minute
           private const val CLOCK_SIZE_RATIO = 0.38f         // clock text size as a fraction of screen width
           private const val CLOCK_ROW_OVERLAP = -0.30f       // pulls the minutes row up under the hours row
+
+          // Reads battery capacity files through Shizuku (used to work out battery health %)
+          private const val HEALTH_CMD =
+              "for d in battery bms; do p=/sys/class/power_supply/\$d; [ -d \$p ] && echo \"\$d full=\$(cat \$p/charge_full 2>/dev/null) design=\$(cat \$p/charge_full_design 2>/dev/null) soh=\$(cat \$p/soh 2>/dev/null)\"; done"
+
+          // Long-press the screen to see this dump (helps finding the right health source on a new phone)
+          private const val DEBUG_CMD =
+              "for d in battery bms; do p=/sys/class/power_supply/\$d; [ -d \$p ] || continue; echo \"== \$d\"; for f in \$p/*; do [ -f \$f ] && echo \"\$(basename \$f)=\$(head -c 60 \$f 2>/dev/null | tr '\\n' ' ')\"; done; done | head -n 160; echo '== dumpsys'; dumpsys battery | head -n 30"
 
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
@@ -247,6 +259,11 @@ jobs:
               private var chargingShown = false
               private var fullSince = 0L
               private var soundPlayed = false
+              private var soundAt = 0L
+              private var screenOffDone = false
+              private var avgAmps = 0f
+              private var healthCache: Int? = null
+              private var healthLastTry = 0L
 
               private var failed = false
               private var shizuku: ShizukuHelper? = null
@@ -319,6 +336,7 @@ jobs:
                   (clockM.layoutParams as LinearLayout.LayoutParams).topMargin = (size * CLOCK_ROW_OVERLAP).toInt()
 
                   buildInfoGrid()
+                  content.setOnLongClickListener { showDebug(); true }
                   startWaitingAnimations()
 
                   shizuku = ShizukuHelper(this) { healthPercentOk = true }
@@ -409,6 +427,7 @@ jobs:
                   val raw = if (rawInt == Int.MIN_VALUE) 0f else abs(rawInt.toFloat())
                   val amps = if (raw > 20000f) raw / 1_000_000f else raw / 1000f
                   val watts = volts * amps
+                  avgAmps = if (avgAmps == 0f) amps else avgAmps * 0.9f + amps * 0.1f
 
                   idlePct.text = "$pct%"
                   pctText.text = "$pct%"
@@ -427,14 +446,7 @@ jobs:
                   val isFull = plugged && (status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100)
 
                   // Info grid
-                  val fullIn = when {
-                      isFull -> "Full"
-                      Build.VERSION.SDK_INT >= 28 -> {
-                          val ms = bm.computeChargeTimeRemaining()
-                          if (ms > 0) formatMinutes((ms / 60000L).toInt()) else "—"
-                      }
-                      else -> "—"
-                  }
+                  val fullIn = if (isFull) "Full" else fullInText(bm, pct)
                   values[0].text = fullIn
                   values[1].text = String.format(Locale.getDefault(), "%.1f °C", tempC)
                   values[1].setTextColor(if (tempC > TEMP_WARN_C) RED else LIGHT)
@@ -445,13 +457,18 @@ jobs:
 
                   if (chargingShown) graph.push(amps)
 
-                  // Sound, once, 5 minutes after fully charged
+                  // Sound once, 10 minutes after fully charged; screen off 5 minutes after that
                   if (isFull) {
                       val t = SystemClock.elapsedRealtime()
                       if (fullSince == 0L) fullSince = t
                       if (!soundPlayed && t - fullSince >= FULL_SOUND_DELAY_MS) {
                           soundPlayed = true
+                          soundAt = t
                           playDoneSound()
+                      }
+                      if (soundPlayed && !screenOffDone && t - soundAt >= SCREEN_OFF_AFTER_SOUND_MS) {
+                          screenOffDone = true
+                          turnScreenOff()
                       }
                   } else {
                       fullSince = 0L
@@ -470,6 +487,8 @@ jobs:
                           healthPercentOk = false   // not allowed for normal apps, don't ask again
                       }
                   }
+                  healthCache?.let { return "$it%" }
+                  refreshSysfsHealth()
                   return when (i.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
                       BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
                       BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
@@ -486,6 +505,102 @@ jobs:
                       if (c > 0) return "$c"
                   }
                   return "—"
+              }
+
+              private fun fullInText(bm: BatteryManager, pct: Int): String {
+                  var minutes = -1
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      val ms = try { bm.computeChargeTimeRemaining() } catch (_: Exception) { -1L }
+                      if (ms > 0) minutes = (ms / 60000L).toInt()
+                  }
+                  if (minutes > 0) return formatMinutes(minutes)
+                  // The system gives no estimate on this phone: estimate from the remaining charge and the current
+                  val counter = try {
+                      bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+                  } catch (_: Exception) {
+                      Int.MIN_VALUE
+                  }
+                  val est = estimateMinutes(pct, counter, avgAmps)
+                  return if (est > 0) "~" + formatMinutes(est) else "—"
+              }
+
+              /** Rough time to full. Charging slows down near the end, so the last part is counted as slower. */
+              private fun estimateMinutes(pct: Int, counterUah: Int, amps: Float): Int {
+                  if (pct <= 0 || pct >= 100 || counterUah <= 0 || amps < 0.2f) return -1
+                  val fullUah = counterUah / (pct / 100f)
+                  val at80 = fullUah * 0.8f
+                  val fast = maxOf(0f, at80 - counterUah)
+                  val slow = fullUah - maxOf(counterUah.toFloat(), at80)
+                  val ua = amps * 1_000_000f
+                  val slowCurrent = if (pct >= 80) ua * 0.7f else ua * 0.5f
+                  val minutes = ((fast / ua) + (slow / slowCurrent)) * 60f
+                  return if (minutes in 1f..1440f) minutes.roundToInt() else -1
+              }
+
+              private fun refreshSysfsHealth() {
+                  val now = SystemClock.elapsedRealtime()
+                  if (healthCache != null || now - healthLastTry < 30_000L) return
+                  healthLastTry = now
+                  Thread {
+                      val out = ShizukuHelper.runShell(HEALTH_CMD)
+                      val p = if (out != null) parseHealth(out) else null
+                      if (p != null) runOnUiThread { healthCache = p }
+                  }.start()
+              }
+
+              private fun parseHealth(out: String): Int? {
+                  for (line in out.lines()) {
+                      val full = Regex("full=(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull()
+                      val design = Regex("design=(\\d+)").find(line)?.groupValues?.get(1)?.toLongOrNull()
+                      val soh = Regex("soh=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
+                      if (full != null && design != null && design > 0) {
+                          val p = (full * 100.0 / design).roundToInt()
+                          if (p in 50..110) return minOf(p, 100)
+                      }
+                      if (soh != null && soh in 50..100) return soh
+                  }
+                  return null
+              }
+
+              private fun turnScreenOff() {
+                  // Stop keeping the screen awake; with Shizuku the screen is also put to sleep right away
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  Thread { ShizukuHelper.runShell("input keyevent 223") }.start()
+              }
+
+              private fun showDebug() {
+                  val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+                  val base = StringBuilder()
+                  base.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
+                  base.append("BATTERY_STATS granted: ")
+                      .append(checkSelfPermission("android.permission.BATTERY_STATS") == PackageManager.PERMISSION_GRANTED)
+                      .append('\n')
+                  val prop = try { bm.getIntProperty(10).toString() } catch (e: Exception) { e.javaClass.simpleName }
+                  base.append("health property: ").append(prop).append('\n')
+                  val counter = try {
+                      bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER).toString()
+                  } catch (e: Exception) {
+                      e.javaClass.simpleName
+                  }
+                  base.append("charge counter: ").append(counter).append('\n')
+                  base.append("health from files: ").append(healthCache).append("\n\n")
+
+                  val tv = TextView(this)
+                  tv.setTextIsSelectable(true)
+                  tv.textSize = 11f
+                  tv.setPadding(dp(16), dp(8), dp(16), dp(8))
+                  tv.text = base.toString() + "Reading system files..."
+                  val sv = ScrollView(this)
+                  sv.addView(tv)
+                  AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                      .setTitle("Debug info")
+                      .setView(sv)
+                      .setPositiveButton("Close", null)
+                      .show()
+                  Thread {
+                      val out = ShizukuHelper.runShell(DEBUG_CMD) ?: "(Shizuku shell not available)"
+                      runOnUiThread { tv.text = base.toString() + out }
+                  }.start()
               }
 
               private fun formatMinutes(total: Int): String = "${total / 60}h ${total % 60}m"
@@ -600,11 +715,13 @@ jobs:
                           val label = TextView(this)
                           label.text = labels[idx]
                           label.setTextColor(GRAY)
+                          label.gravity = Gravity.CENTER_HORIZONTAL
                           label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
 
                           val value = TextView(this)
                           value.text = "—"
                           value.setTextColor(LIGHT)
+                          value.gravity = Gravity.CENTER_HORIZONTAL
                           value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                           value.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
@@ -631,8 +748,9 @@ jobs:
 
           /**
            * If Shizuku is installed and running, asks for its permission (system dialog, once) and then
-           * uses it to grant this app the BATTERY_STATS permission, which unlocks the battery health %.
-           * If Shizuku is not available, nothing happens and the app works normally.
+           * uses it to grant this app the BATTERY_STATS permission. Also offers a small shell helper
+           * (used for battery health, and to put the screen to sleep). If Shizuku is not available,
+           * nothing happens and the app works normally.
            */
           class ShizukuHelper(
               private val activity: Activity,
@@ -648,7 +766,6 @@ jobs:
               }
 
               fun start() {
-                  if (hasPermission()) return
                   try {
                       Shizuku.addRequestPermissionResultListener(permListener)
                       Shizuku.addBinderReceivedListenerSticky(binderListener)
@@ -669,9 +786,9 @@ jobs:
 
               private fun check() {
                   try {
-                      if (hasPermission() || Shizuku.isPreV11()) return
+                      if (Shizuku.isPreV11()) return
                       if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                          grant()
+                          if (!hasPermission()) grant()
                       } else if (!Shizuku.shouldShowRequestPermissionRationale()) {
                           Shizuku.requestPermission(requestCode)
                       }
@@ -683,24 +800,7 @@ jobs:
                   if (granting) return
                   granting = true
                   Thread {
-                      try {
-                          // Shizuku.newProcess is not public in recent API versions, so it is called by reflection
-                          val m = Shizuku::class.java.getDeclaredMethod(
-                              "newProcess",
-                              Array<String>::class.java,
-                              Array<String>::class.java,
-                              String::class.java
-                          )
-                          m.isAccessible = true
-                          val p = m.invoke(
-                              null,
-                              arrayOf("pm", "grant", activity.packageName, perm),
-                              null,
-                              null
-                          ) as Process
-                          p.waitFor()
-                      } catch (_: Throwable) {
-                      }
+                      runShell("pm grant ${activity.packageName} $perm")
                       activity.runOnUiThread {
                           granting = false
                           if (hasPermission()) {
@@ -709,6 +809,36 @@ jobs:
                           }
                       }
                   }.start()
+              }
+
+              companion object {
+                  fun statusText(): String = try {
+                      "running=${Shizuku.pingBinder()}, allowed=${Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED}"
+                  } catch (e: Throwable) {
+                      "not available (${e.javaClass.simpleName})"
+                  }
+
+                  /** Runs a shell command through Shizuku. Returns null if Shizuku is not ready. Call off the main thread. */
+                  fun runShell(cmd: String): String? = try {
+                      if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                          null
+                      } else {
+                          // Shizuku.newProcess is not public in recent API versions, so it is called by reflection
+                          val m = Shizuku::class.java.getDeclaredMethod(
+                              "newProcess",
+                              Array<String>::class.java,
+                              Array<String>::class.java,
+                              String::class.java
+                          )
+                          m.isAccessible = true
+                          val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+                          val out = p.inputStream.bufferedReader().readText()
+                          p.waitFor()
+                          out
+                      }
+                  } catch (e: Throwable) {
+                      null
+                  }
               }
           }
           CD_EOF_END
@@ -986,9 +1116,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
+      - name: Build debug APK (retries if the download servers are busy)
         working-directory: project
-        run: gradle assembleDebug --no-daemon
+        run: |
+          for i in 1 2 3; do
+            gradle assembleDebug --no-daemon && exit 0
+            echo "Build attempt $i failed, waiting before retry"
+            sleep 40
+          done
+          exit 1
 
       - uses: actions/upload-artifact@v4
         with:
