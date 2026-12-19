@@ -52,8 +52,6 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-              <!-- Not granted on install. Grant once with: adb shell pm grant com.zequi.chargedisplay android.permission.BATTERY_STATS -->
-              <uses-permission android:name="android.permission.BATTERY_STATS" />
 
               <application
                   android:allowBackup="false"
@@ -225,6 +223,7 @@ jobs:
           import android.media.RingtoneManager
           import android.os.BatteryManager
           import android.os.Build
+          import android.provider.Settings
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
@@ -261,16 +260,6 @@ jobs:
           private const val PIXEL_SHIFT_DP = 10              // AMOLED burn-in protection, shifts the layout every minute
           private const val CLOCK_SIZE_RATIO = 0.38f         // clock text size as a fraction of screen width
           private const val CLOCK_ROW_OVERLAP = -0.30f       // pulls the minutes row up under the hours row
-
-          // Estimated battery health: learned capacity / design capacity, read from Android's battery statistics via Shizuku
-          private const val HEALTH_CMD =
-              "dumpsys batterystats 2>/dev/null | grep -E 'Capacity: [0-9]+,|Estimated battery capacity: ' | head -n 6"
-
-          // Long-press the screen to see this dump (helps finding the right health source on a new phone)
-          private const val DEBUG_CMD =
-              "echo '== capacity lines'; dumpsys batterystats 2>&1 | grep -i 'capacity' | head -n 15; " +
-              "echo '== settings'; for t in system global secure; do settings list \$t 2>&1 | grep -i -E 'batt|soh|health' | head -n 10; done; " +
-              "echo '== props'; getprop 2>&1 | grep -i -E 'batt|soh|cycle|health' | head -n 40"
 
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
@@ -311,8 +300,9 @@ jobs:
               private var soundAt = 0L
               private var screenOffDone = false
               private var avgAmps = 0f
-              private var healthCache: Int? = null
-              private var healthLastTry = 0L
+              private var healthPercent: Int? = null
+              private var healthReadAt = 0L
+              private var standardHealthOk = Build.VERSION.SDK_INT >= 34
 
               private var failed = false
               private var shizuku: ShizukuHelper? = null
@@ -388,7 +378,7 @@ jobs:
                   content.setOnLongClickListener { showDebug(); true }
                   startWaitingAnimations()
 
-                  shizuku = ShizukuHelper(this) { healthPercentOk = true }
+                  shizuku = ShizukuHelper(this)
                   shizuku?.start()
               }
 
@@ -524,20 +514,32 @@ jobs:
                   }
               }
 
-              private var healthPercentOk = Build.VERSION.SDK_INT >= 34
+              /** Xiaomi/HyperOS keeps its own battery health % in a system setting that any app can read. */
+              private fun readSetting(key: String): String? {
+                  try { Settings.Global.getString(contentResolver, key)?.let { return it } } catch (_: Exception) {}
+                  try { Settings.Secure.getString(contentResolver, key)?.let { return it } } catch (_: Exception) {}
+                  try { Settings.System.getString(contentResolver, key)?.let { return it } } catch (_: Exception) {}
+                  return null
+              }
 
-              /** Health % needs a system permission on most phones; falls back to the health status word. */
               private fun healthText(bm: BatteryManager, i: Intent): String {
-                  if (healthPercentOk) {
+                  val now = SystemClock.elapsedRealtime()
+                  if (healthReadAt == 0L || now - healthReadAt > 60_000L) {
+                      healthReadAt = now
+                      val p = readSetting("pc_sec_user0_ui_soh")?.toIntOrNull()
+                      healthPercent = if (p != null && p in 1..100) p else null
+                  }
+                  healthPercent?.let { return "$it%" }
+                  // Other phones: the standard Android 14+ value, if the phone provides it
+                  if (standardHealthOk) {
                       try {
                           val h = bm.getIntProperty(10) // 10 = BATTERY_PROPERTY_STATE_OF_HEALTH
                           if (h in 1..100) return "$h%"
                       } catch (_: Exception) {
-                          healthPercentOk = false   // not allowed for normal apps, don't ask again
                       }
+                      standardHealthOk = false
                   }
-                  healthCache?.let { return "~$it%" }
-                  refreshSysfsHealth()
+                  // Last resort: the status word
                   return when (i.getIntExtra(BatteryManager.EXTRA_HEALTH, -1)) {
                       BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
                       BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
@@ -586,32 +588,6 @@ jobs:
                   return if (minutes in 1f..1440f) minutes.roundToInt() else -1
               }
 
-              private var healthRetryMs = 30_000L
-
-              private fun refreshSysfsHealth() {
-                  val now = SystemClock.elapsedRealtime()
-                  if (healthCache != null || now - healthLastTry < healthRetryMs) return
-                  healthLastTry = now
-                  Thread {
-                      val out = ShizukuHelper.runShell(HEALTH_CMD)
-                      val p = if (out != null) parseHealth(out) else null
-                      runOnUiThread {
-                          if (p != null) healthCache = p
-                          else healthRetryMs = if (out != null) 600_000L else 30_000L
-                      }
-                  }.start()
-              }
-
-              private fun parseHealth(out: String): Int? {
-                  val design = Regex("Capacity: (\\d+(?:\\.\\d+)?),").find(out)?.groupValues?.get(1)?.toDoubleOrNull()
-                  val est = Regex("Estimated battery capacity: (\\d+(?:\\.\\d+)?)").find(out)?.groupValues?.get(1)?.toDoubleOrNull()
-                  if (design != null && est != null && design > 0) {
-                      val p = (est * 100.0 / design).roundToInt()
-                      if (p in 50..110) return minOf(p, 100)
-                  }
-                  return null
-              }
-
               private fun turnScreenOff() {
                   // Stop keeping the screen awake; with Shizuku the screen is also put to sleep right away
                   window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -619,38 +595,15 @@ jobs:
               }
 
               private fun showDebug() {
-                  val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
-                  val base = StringBuilder()
-                  base.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
-                  base.append("BATTERY_STATS granted: ")
-                      .append(checkSelfPermission("android.permission.BATTERY_STATS") == PackageManager.PERMISSION_GRANTED)
-                      .append('\n')
-                  val prop = try { bm.getIntProperty(10).toString() } catch (e: Exception) { e.javaClass.simpleName }
-                  base.append("health property: ").append(prop).append('\n')
-                  val counter = try {
-                      bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER).toString()
-                  } catch (e: Exception) {
-                      e.javaClass.simpleName
-                  }
-                  base.append("charge counter: ").append(counter).append('\n')
-                  base.append("health from files: ").append(healthCache).append("\n\n")
-
-                  val tv = TextView(this)
-                  tv.setTextIsSelectable(true)
-                  tv.textSize = 11f
-                  tv.setPadding(dp(16), dp(8), dp(16), dp(8))
-                  tv.text = base.toString() + "Reading system files..."
-                  val sv = ScrollView(this)
-                  sv.addView(tv)
+                  val sb = StringBuilder()
+                  sb.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
+                  sb.append("Xiaomi health setting: ").append(readSetting("pc_sec_user0_ui_soh")).append('\n')
+                  sb.append("Health shown: ").append(values[4].text).append('\n')
                   AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                       .setTitle("Debug info")
-                      .setView(sv)
+                      .setMessage(sb.toString())
                       .setPositiveButton("Close", null)
                       .show()
-                  Thread {
-                      val out = ShizukuHelper.runShell(DEBUG_CMD) ?: "(Shizuku shell not available)"
-                      runOnUiThread { tv.text = base.toString() + out }
-                  }.start()
               }
 
               private fun formatMinutes(total: Int): String = "${total / 60}h ${total % 60}m"
@@ -793,31 +746,20 @@ jobs:
 
           import android.app.Activity
           import android.content.pm.PackageManager
-          import android.widget.Toast
           import rikka.shizuku.Shizuku
 
           /**
-           * If Shizuku is installed and running, asks for its permission (system dialog, once) and then
-           * uses it to grant this app the BATTERY_STATS permission. Also offers a small shell helper
-           * (used for battery health, and to put the screen to sleep). If Shizuku is not available,
-           * nothing happens and the app works normally.
+           * Optional: if Shizuku is installed and running, asks for its permission once (system dialog) so the
+           * app can put the screen to sleep right after the "fully charged" sequence. Without Shizuku the app
+           * works the same, and the screen turns off with your normal screen timeout instead.
            */
-          class ShizukuHelper(
-              private val activity: Activity,
-              private val onGranted: () -> Unit
-          ) {
-              private val perm = "android.permission.BATTERY_STATS"
+          class ShizukuHelper(private val activity: Activity) {
               private val requestCode = 4242
-              private var granting = false
 
               private val binderListener = Shizuku.OnBinderReceivedListener { check() }
-              private val permListener = Shizuku.OnRequestPermissionResultListener { _, result ->
-                  if (result == PackageManager.PERMISSION_GRANTED) grant()
-              }
 
               fun start() {
                   try {
-                      Shizuku.addRequestPermissionResultListener(permListener)
                       Shizuku.addBinderReceivedListenerSticky(binderListener)
                   } catch (_: Throwable) {
                   }
@@ -826,39 +768,20 @@ jobs:
               fun stop() {
                   try {
                       Shizuku.removeBinderReceivedListener(binderListener)
-                      Shizuku.removeRequestPermissionResultListener(permListener)
                   } catch (_: Throwable) {
                   }
               }
-
-              private fun hasPermission(): Boolean =
-                  activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
 
               private fun check() {
                   try {
                       if (Shizuku.isPreV11()) return
-                      if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                          if (!hasPermission()) grant()
-                      } else if (!Shizuku.shouldShowRequestPermissionRationale()) {
+                      if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED &&
+                          !Shizuku.shouldShowRequestPermissionRationale()
+                      ) {
                           Shizuku.requestPermission(requestCode)
                       }
                   } catch (_: Throwable) {
                   }
-              }
-
-              private fun grant() {
-                  if (granting) return
-                  granting = true
-                  Thread {
-                      runShell("pm grant ${activity.packageName} $perm")
-                      activity.runOnUiThread {
-                          granting = false
-                          if (hasPermission()) {
-                              onGranted()
-                              Toast.makeText(activity, "Battery stats access granted", Toast.LENGTH_SHORT).show()
-                          }
-                      }
-                  }.start()
               }
 
               companion object {
