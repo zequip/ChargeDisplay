@@ -407,7 +407,7 @@ jobs:
 
               private fun healthText(bm: BatteryManager): String {
                   if (Build.VERSION.SDK_INT >= 34) {
-                      val h = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
+                      val h = bm.getIntProperty(10)
                       if (h in 1..100) return "$h%"
                   }
                   return "—"
