@@ -235,9 +235,34 @@ jobs:
               private var fullSince = 0L
               private var soundPlayed = false
 
+              private var failed = false
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  try {
+                      setup()
+                  } catch (e: Throwable) {
+                      showError(e)
+                  }
+              }
 
+              /** Shows the error on screen (selectable text) instead of crashing, so it can be reported. */
+              private fun showError(e: Throwable) {
+                  failed = true
+                  handler.removeCallbacksAndMessages(null)
+                  val tv = TextView(this)
+                  tv.text = "Charge Display error:\n\n" + android.util.Log.getStackTraceString(e)
+                  tv.setTextColor(0xFFFFFFFF.toInt())
+                  tv.textSize = 12f
+                  tv.setTextIsSelectable(true)
+                  tv.setPadding(dp(16), dp(48), dp(16), dp(16))
+                  val sv = android.widget.ScrollView(this)
+                  sv.setBackgroundColor(0xFF000000.toInt())
+                  sv.addView(tv)
+                  setContentView(sv)
+              }
+
+              private fun setup() {
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   WindowCompat.setDecorFitsSystemWindows(window, false)
                   val lp = window.attributes
@@ -285,6 +310,7 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
+                  if (failed) return
                   handler.post(tick)
                   handler.postDelayed(pixelShift, 60_000L)
               }
@@ -317,7 +343,12 @@ jobs:
               // ----------------------------------------------------------------------
               private val tick = object : Runnable {
                   override fun run() {
-                      update()
+                      try {
+                          update()
+                      } catch (e: Throwable) {
+                          showError(e)
+                          return
+                      }
                       handler.postDelayed(this, 1000L)
                   }
               }
@@ -407,7 +438,7 @@ jobs:
 
               private fun healthText(bm: BatteryManager): String {
                   if (Build.VERSION.SDK_INT >= 34) {
-                      val h = bm.getIntProperty(10)
+                      val h = bm.getIntProperty(10) // 10 = BATTERY_PROPERTY_STATE_OF_HEALTH (not public in SDK 34)
                       if (h in 1..100) return "$h%"
                   }
                   return "—"
@@ -817,7 +848,6 @@ jobs:
           rootProject.name = "ChargeDisplay"
           include(":app")
           CD_EOF_END
-          echo "Project files:" && find . -type f | sort
 
       - uses: actions/setup-java@v4
         with:
