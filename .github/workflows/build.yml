@@ -9,6 +9,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Recreate project files
         run: |
           set -e
@@ -55,7 +57,7 @@ jobs:
 
               <application
                   android:allowBackup="false"
-                  android:icon="@drawable/ic_launcher"
+                  android:icon="@mipmap/ic_launcher"
                   android:label="Charge Display"
                   android:theme="@style/AppTheme">
 
@@ -211,15 +213,20 @@ jobs:
           package com.zequi.chargedisplay
 
           import android.animation.Animator
+          import android.animation.Keyframe
           import android.animation.ObjectAnimator
           import android.animation.PropertyValuesHolder
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.pm.PackageManager
+          import android.content.BroadcastReceiver
+          import android.content.Context
           import android.content.Intent
           import android.content.IntentFilter
           import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.media.AudioAttributes
+          import android.media.MediaPlayer
           import android.media.RingtoneManager
           import android.os.BatteryManager
           import android.os.Build
@@ -234,12 +241,14 @@ jobs:
           import android.view.View
           import android.view.ViewGroup
           import android.view.WindowManager
+          import android.view.animation.AccelerateDecelerateInterpolator
           import android.view.animation.DecelerateInterpolator
           import android.view.animation.LinearInterpolator
           import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.TextView
+          import androidx.core.content.ContextCompat
           import androidx.core.view.WindowCompat
           import androidx.core.view.WindowInsetsCompat
           import androidx.core.view.WindowInsetsControllerCompat
@@ -261,8 +270,21 @@ jobs:
           private const val CLOCK_SIZE_RATIO = 0.38f         // clock text size as a fraction of screen width
           private const val CLOCK_ROW_OVERLAP = -0.30f       // pulls the minutes row up under the hours row
 
+          private const val OVERHEAT_C = 42f                // overheating alarm at this temperature
+          private const val OVERHEAT_CLEAR_C = 40f          // alarm state ends when it cools below this
+          private const val TOP_SPEED_ON_W = 40f            // "top speed" look above this charging power
+          private const val TOP_SPEED_OFF_W = 32f           // and back to normal below this
+
+          // Debug window: looks for Xiaomi charging switches (needs Shizuku)
+          private const val CHARGE_CMD =
+              "for t in system global secure; do echo \"== \$t\"; settings list \$t 2>&1 | grep -i -E 'charg|boost|speed|turbo' | head -n 20; done; " +
+              "echo '== props'; getprop 2>&1 | grep -i -E 'charg|boost|turbo|fast' | head -n 30"
+
+          private enum class Mode { CHARGING, TOP_SPEED, DONE, HEAT }
+
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
+          private const val YELLOW = 0xFFF2C14E.toInt()
           private const val LIGHT = 0xFFD0D0D0.toInt()
           private const val GRAY = 0xFF777777.toInt()
 
@@ -281,7 +303,13 @@ jobs:
               private lateinit var pctText: TextView
               private lateinit var wattText: TextView
               private lateinit var boltRing: View
-              private lateinit var bolt: View
+              private lateinit var bolt: ImageView
+              private lateinit var unplugBox: View
+              private lateinit var socketImg: ImageView
+              private lateinit var plugPullImg: ImageView
+              private lateinit var doneText: View
+              private lateinit var heatBox: View
+              private lateinit var heatTitle: View
               private lateinit var orbit: View
               private lateinit var plug: View
               private lateinit var waiting: View
@@ -303,6 +331,25 @@ jobs:
               private var healthPercent: Int? = null
               private var healthReadAt = 0L
               private var standardHealthOk = Build.VERSION.SDK_INT >= 34
+
+              private var mode: Mode? = null
+              private var overheating = false
+              private var overheatSoundPlayed = false
+              private var topSpeed = false
+              private var lastWatts = 0f
+              private var unplugAnim: Animator? = null
+              private var heatAnim: Animator? = null
+              private val players = mutableListOf<MediaPlayer>()
+
+              /** Listens for plug/unplug even while the screen is locked, so the app can close itself afterwards. */
+              private val powerReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      when (intent?.action) {
+                          Intent.ACTION_POWER_CONNECTED -> wasPlugged = true
+                          Intent.ACTION_POWER_DISCONNECTED -> if (wasPlugged) finishAndRemoveTask()
+                      }
+                  }
+              }
 
               private var failed = false
               private var shizuku: ShizukuHelper? = null
@@ -359,6 +406,12 @@ jobs:
                   orbit = findViewById(R.id.orbit)
                   plug = findViewById(R.id.plug)
                   waiting = findViewById(R.id.waiting)
+                  unplugBox = findViewById(R.id.unplugBox)
+                  socketImg = findViewById(R.id.socketImg)
+                  plugPullImg = findViewById(R.id.plugPullImg)
+                  doneText = findViewById(R.id.doneText)
+                  heatBox = findViewById(R.id.heatBox)
+                  heatTitle = findViewById(R.id.heatTitle)
                   info = findViewById(R.id.info)
                   graph = findViewById(R.id.graph)
 
@@ -380,6 +433,11 @@ jobs:
 
                   shizuku = ShizukuHelper(this)
                   shizuku?.start()
+
+                  val filter = IntentFilter()
+                  filter.addAction(Intent.ACTION_POWER_CONNECTED)
+                  filter.addAction(Intent.ACTION_POWER_DISCONNECTED)
+                  ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
               }
 
               override fun onResume() {
@@ -400,6 +458,11 @@ jobs:
                   chargeAnimators.forEach { it.cancel() }
                   waitAnimators.forEach { it.cancel() }
                   shizuku?.stop()
+                  unplugAnim?.cancel()
+                  heatAnim?.cancel()
+                  try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
+                  players.forEach { try { it.release() } catch (_: Exception) {} }
+                  players.clear()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -467,10 +530,10 @@ jobs:
                   val amps = if (raw > 20000f) raw / 1_000_000f else raw / 1000f
                   val watts = volts * amps
                   avgAmps = if (avgAmps == 0f) amps else avgAmps * 0.9f + amps * 0.1f
+                  lastWatts = watts
 
                   idlePct.text = "$pct%"
                   pctText.text = "$pct%"
-                  wattText.text = "${watts.roundToInt()} W"
 
                   // Unplugged after having been plugged: close and leave no trace
                   if (!plugged && wasPlugged) {
@@ -503,7 +566,7 @@ jobs:
                       if (!soundPlayed && t - fullSince >= FULL_SOUND_DELAY_MS) {
                           soundPlayed = true
                           soundAt = t
-                          playDoneSound()
+                          playSound("battery_full", RingtoneManager.TYPE_NOTIFICATION, AudioAttributes.USAGE_NOTIFICATION)
                       }
                       if (soundPlayed && !screenOffDone && t - soundAt >= SCREEN_OFF_AFTER_SOUND_MS) {
                           screenOffDone = true
@@ -511,6 +574,37 @@ jobs:
                       }
                   } else {
                       fullSince = 0L
+                  }
+
+                  // Overheating alarm, with a margin so it doesn't flicker on and off
+                  if (tempC >= OVERHEAT_C) overheating = true else if (tempC < OVERHEAT_CLEAR_C) overheating = false
+                  if (overheating) {
+                      if (plugged && !overheatSoundPlayed) {
+                          overheatSoundPlayed = true
+                          playSound("overheat", RingtoneManager.TYPE_ALARM, AudioAttributes.USAGE_ALARM)
+                      }
+                  } else {
+                      overheatSoundPlayed = false
+                  }
+
+                  // "Top speed" charging is detected by the charging power
+                  if (watts >= TOP_SPEED_ON_W) topSpeed = true else if (watts < TOP_SPEED_OFF_W) topSpeed = false
+
+                  if (chargingShown) {
+                      val done = soundPlayed && isFull
+                      applyMode(
+                          when {
+                              overheating -> Mode.HEAT
+                              done -> Mode.DONE
+                              topSpeed -> Mode.TOP_SPEED
+                              else -> Mode.CHARGING
+                          }
+                      )
+                      wattText.text = when (mode) {
+                          Mode.DONE -> "Full"
+                          Mode.HEAT -> String.format(Locale.getDefault(), "%.1f °C", tempC)
+                          else -> "${watts.roundToInt()} W"
+                      }
                   }
               }
 
@@ -597,27 +691,59 @@ jobs:
               private fun showDebug() {
                   val sb = StringBuilder()
                   sb.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
+                  sb.append("Mode: ").append(mode).append('\n')
+                  sb.append("Charging power: ").append(lastWatts.roundToInt()).append(" W (top speed above ")
+                      .append(TOP_SPEED_ON_W.roundToInt()).append(" W)\n")
                   sb.append("Xiaomi health setting: ").append(readSetting("pc_sec_user0_ui_soh")).append('\n')
-                  sb.append("Health shown: ").append(values[4].text).append('\n')
+                  sb.append("Health shown: ").append(values[4].text).append("\n\n")
+
+                  val tv = TextView(this)
+                  tv.setTextIsSelectable(true)
+                  tv.textSize = 11f
+                  tv.setPadding(dp(16), dp(8), dp(16), dp(8))
+                  tv.text = sb.toString() + "Looking for charging switches..."
+                  val sv = ScrollView(this)
+                  sv.addView(tv)
                   AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                       .setTitle("Debug info")
-                      .setMessage(sb.toString())
+                      .setView(sv)
                       .setPositiveButton("Close", null)
                       .show()
+                  Thread {
+                      val out = ShizukuHelper.runShell(CHARGE_CMD) ?: "(Shizuku shell not available)"
+                      runOnUiThread { tv.text = sb.toString() + out }
+                  }.start()
               }
 
               private fun formatMinutes(total: Int): String = "${total / 60}h ${total % 60}m"
 
-              private fun playDoneSound() {
+              /** Plays res/raw/<resName> if it was added to the repo (sounds folder), otherwise a system sound. */
+              private fun playSound(resName: String, fallbackType: Int, usage: Int) {
+                  val attrs = AudioAttributes.Builder()
+                      .setUsage(usage)
+                      .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                      .build()
                   try {
-                      val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                      val id = resources.getIdentifier(resName, "raw", packageName)
+                      if (id != 0) {
+                          val afd = resources.openRawResourceFd(id)
+                          val mp = MediaPlayer()
+                          mp.setAudioAttributes(attrs)
+                          mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                          afd.close()
+                          mp.setOnPreparedListener { it.start() }
+                          mp.setOnCompletionListener { it.release(); players.remove(it) }
+                          mp.setOnErrorListener { p, _, _ -> p.release(); players.remove(p); true }
+                          players.add(mp)
+                          mp.prepareAsync()
+                          return
+                      }
+                  } catch (_: Exception) {
+                  }
+                  try {
+                      val uri = RingtoneManager.getDefaultUri(fallbackType)
                       val r = RingtoneManager.getRingtone(this, uri) ?: return
-                      r.setAudioAttributes(
-                          AudioAttributes.Builder()
-                              .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                              .build()
-                      )
+                      r.setAudioAttributes(attrs)
                       r.play()
                   } catch (_: Exception) {
                   }
@@ -652,6 +778,113 @@ jobs:
                       PropertyValuesHolder.ofFloat(View.ALPHA, 0.7f, 0f),
                       duration = 1800L, reverse = false
                   )
+              }
+
+              private fun applyMode(m: Mode) {
+                  if (m == mode) return
+                  mode = m
+                  val color = when (m) {
+                      Mode.TOP_SPEED -> YELLOW
+                      Mode.HEAT -> RED
+                      else -> GREEN
+                  }
+                  pctText.setTextColor(color)
+                  wattText.setTextColor(color)
+
+                  val charging = m == Mode.CHARGING || m == Mode.TOP_SPEED
+                  bolt.visibility = if (charging) View.VISIBLE else View.GONE
+                  boltRing.visibility = if (charging) View.VISIBLE else View.GONE
+                  unplugBox.visibility = if (charging) View.GONE else View.VISIBLE
+
+                  if (charging) {
+                      val top = m == Mode.TOP_SPEED
+                      bolt.setImageResource(if (top) R.drawable.ic_bolt_top else R.drawable.ic_bolt)
+                      resize(bolt, dp(if (top) 37 else 30), dp(if (top) 61 else 45))
+                      resize(boltRing, dp(if (top) 84 else 66), dp(if (top) 84 else 66))
+                      val ring = GradientDrawable()
+                      ring.shape = GradientDrawable.OVAL
+                      ring.setColor(0x00000000)
+                      ring.setStroke((1.5f * resources.displayMetrics.density).roundToInt(), color)
+                      boltRing.background = ring
+                  } else {
+                      socketImg.setColorFilter(if (m == Mode.HEAT) 0xFF7A2E2D.toInt() else 0xFF555555.toInt())
+                      plugPullImg.setColorFilter(color)
+                      if (unplugAnim == null) startUnplugAnimation()
+                  }
+
+                  // footer: info grid while charging, a message when full or overheating
+                  info.visibility = if (charging) View.VISIBLE else View.GONE
+                  doneText.visibility = if (m == Mode.DONE) View.VISIBLE else View.GONE
+                  heatBox.visibility = if (m == Mode.HEAT) View.VISIBLE else View.GONE
+                  if (m == Mode.DONE) fadeIn(doneText)
+                  if (m == Mode.HEAT) {
+                      fadeIn(heatBox)
+                      startHeatPulse()
+                  } else {
+                      stopHeatPulse()
+                  }
+              }
+
+              private fun fadeIn(v: View) {
+                  v.alpha = 0f
+                  v.animate().alpha(1f).setDuration(400L).start()
+              }
+
+              private fun resize(v: View, w: Int, h: Int) {
+                  val lp = v.layoutParams
+                  lp.width = w
+                  lp.height = h
+                  v.layoutParams = lp
+              }
+
+              /** The plug pulls away from the socket and comes back, forever. */
+              private fun startUnplugAnimation() {
+                  val d = dp(18).toFloat()
+                  val ease = AccelerateDecelerateInterpolator()
+                  val ty = PropertyValuesHolder.ofKeyframe(
+                      View.TRANSLATION_Y,
+                      Keyframe.ofFloat(0f, 0f),
+                      Keyframe.ofFloat(0.2f, 0f),
+                      Keyframe.ofFloat(0.55f, d).apply { interpolator = ease },
+                      Keyframe.ofFloat(0.8f, d),
+                      Keyframe.ofFloat(1f, 0f).apply { interpolator = ease }
+                  )
+                  val al = PropertyValuesHolder.ofKeyframe(
+                      View.ALPHA,
+                      Keyframe.ofFloat(0f, 1f),
+                      Keyframe.ofFloat(0.2f, 1f),
+                      Keyframe.ofFloat(0.55f, 0.55f).apply { interpolator = ease },
+                      Keyframe.ofFloat(0.8f, 0.55f),
+                      Keyframe.ofFloat(1f, 1f).apply { interpolator = ease }
+                  )
+                  val a = ObjectAnimator.ofPropertyValuesHolder(plugPullImg, ty, al)
+                  a.duration = 2600L
+                  a.repeatCount = ObjectAnimator.INFINITE
+                  a.start()
+                  unplugAnim = a
+              }
+
+              private fun startHeatPulse() {
+                  if (heatAnim != null) return
+                  val a = ObjectAnimator.ofPropertyValuesHolder(
+                      heatTitle,
+                      PropertyValuesHolder.ofFloat(View.ALPHA, 1f, 0.35f),
+                      PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.04f),
+                      PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.04f)
+                  )
+                  a.duration = 1200L
+                  a.repeatCount = ObjectAnimator.INFINITE
+                  a.repeatMode = ObjectAnimator.REVERSE
+                  a.start()
+                  heatAnim = a
+              }
+
+              private fun stopHeatPulse() {
+                  heatAnim?.cancel()
+                  heatAnim = null
+                  heatTitle.alpha = 1f
+                  heatTitle.scaleX = 1f
+                  heatTitle.scaleY = 1f
               }
 
               private fun slideIn(v: View, distance: Int, delay: Long) {
@@ -818,28 +1051,51 @@ jobs:
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/ic_bolt.xml <<'CD_EOF_END'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#97C459"
-                  android:pathData="M13,2L5,13H11L10,22L19,10H13Z" />
+              android:width="30dp"
+              android:height="45dp"
+              android:viewportWidth="240.1"
+              android:viewportHeight="364.7">
+              <group
+                  android:translateX="-178.8"
+                  android:translateY="-25.9">
+                  <path
+                      android:fillColor="#97C459"
+                      android:pathData="M379.6,27.9 L180.8,232.0 L277.1,232.0 L217.4,388.6 L416.9,184.0 L320.0,184.0 Z" />
+              </group>
           </vector>
           CD_EOF_END
           mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_launcher.xml <<'CD_EOF_END'
+          cat > app/src/main/res/drawable/ic_bolt_top.xml <<'CD_EOF_END'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="48dp"
-              android:height="48dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#000000"
-                  android:pathData="M0,0h24v24h-24z" />
-              <path
-                  android:fillColor="#97C459"
-                  android:pathData="M13,3L6,13H11L10,21L18,10H13Z" />
+              android:width="37dp"
+              android:height="61dp"
+              android:viewportWidth="229.6"
+              android:viewportHeight="380.5">
+              <group
+                  android:translateX="-113.6"
+                  android:translateY="-22.5">
+                  <path
+                      android:fillColor="#F2C14E"
+                      android:pathData="M128.3,194.0 L216.2,194.0 L115.6,307.0 L204.0,307.0 L178.5,401.0 L329.2,232.0 L253.7,232.0 L341.2,119.0 L253.4,119.0 L279.0,24.5 Z" />
+              </group>
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group
+                  android:translateX="12.574"
+                  android:translateY="25.133"
+                  android:scaleX="0.13862"
+                  android:scaleY="0.13862">
+                  <path
+                      android:fillColor="#97C459"
+                      android:pathData="M379.6,27.9 L180.8,232.0 L277.1,232.0 L217.4,388.6 L416.9,184.0 L320.0,184.0 Z" />
+              </group>
           </vector>
           CD_EOF_END
           mkdir -p app/src/main/res/drawable
@@ -852,6 +1108,32 @@ jobs:
               <path
                   android:fillColor="#BDBDBD"
                   android:pathData="M9,2h2v5h-2z M13,2h2v5h-2z M7,7h10v4c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5z M11,16h2v6h-2z" />
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_plug_pull.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="40dp"
+              android:height="56dp"
+              android:viewportWidth="40"
+              android:viewportHeight="56">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M14,6h3v7h-3z M23,6h3v7h-3z M11,13h18v8a9,9 0 0 1 -18,0z M18.5,29h3v18h-3z" />
+          </vector>
+          CD_EOF_END
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_socket.xml <<'CD_EOF_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="40dp"
+              android:height="56dp"
+              android:viewportWidth="40"
+              android:viewportHeight="56">
+              <path
+                  android:fillColor="#00000000"
+                  android:strokeColor="#FFFFFFFF"
+                  android:strokeWidth="1.5"
+                  android:pathData="M9,2 L31,2 A3,3 0 0 1 34,5 L34,8 A3,3 0 0 1 31,11 L9,11 A3,3 0 0 1 6,8 L6,5 A3,3 0 0 1 9,2 Z" />
           </vector>
           CD_EOF_END
           mkdir -p app/src/main/res/drawable
@@ -880,12 +1162,14 @@ jobs:
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
-              android:background="#000000">
+              android:background="#000000"
+              android:clipChildren="false">
 
               <LinearLayout
                   android:id="@+id/content"
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
+                  android:clipChildren="false"
                   android:gravity="center_horizontal"
                   android:orientation="vertical">
 
@@ -920,7 +1204,8 @@ jobs:
                   <FrameLayout
                       android:layout_width="match_parent"
                       android:layout_height="96dp"
-                      android:layout_marginTop="20dp">
+                      android:layout_marginTop="20dp"
+                      android:clipChildren="false">
 
                       <TextView
                           android:id="@+id/idlePct"
@@ -934,6 +1219,7 @@ jobs:
                           android:id="@+id/chargeRow"
                           android:layout_width="match_parent"
                           android:layout_height="match_parent"
+                          android:clipChildren="false"
                           android:gravity="center_vertical"
                           android:orientation="horizontal"
                           android:visibility="gone">
@@ -948,23 +1234,47 @@ jobs:
                               android:textSize="26sp" />
 
                           <FrameLayout
-                              android:layout_width="76dp"
-                              android:layout_height="76dp">
+                              android:layout_width="90dp"
+                              android:layout_height="90dp"
+                              android:clipChildren="false">
 
                               <View
                                   android:id="@+id/boltRing"
-                                  android:layout_width="60dp"
-                                  android:layout_height="60dp"
+                                  android:layout_width="66dp"
+                                  android:layout_height="66dp"
                                   android:layout_gravity="center"
                                   android:background="@drawable/ring_green" />
 
                               <ImageView
                                   android:id="@+id/bolt"
-                                  android:layout_width="56dp"
-                                  android:layout_height="56dp"
+                                  android:layout_width="30dp"
+                                  android:layout_height="45dp"
                                   android:layout_gravity="center"
                                   android:contentDescription="Charging"
                                   android:src="@drawable/ic_bolt" />
+
+                              <FrameLayout
+                                  android:id="@+id/unplugBox"
+                                  android:layout_width="52dp"
+                                  android:layout_height="73dp"
+                                  android:layout_gravity="center"
+                                  android:clipChildren="false"
+                                  android:visibility="gone">
+
+                                  <ImageView
+                                      android:id="@+id/socketImg"
+                                      android:layout_width="match_parent"
+                                      android:layout_height="match_parent"
+                                      android:contentDescription="@null"
+                                      android:src="@drawable/ic_socket" />
+
+                                  <ImageView
+                                      android:id="@+id/plugPullImg"
+                                      android:layout_width="match_parent"
+                                      android:layout_height="match_parent"
+                                      android:contentDescription="Unplug"
+                                      android:src="@drawable/ic_plug_pull" />
+                              </FrameLayout>
                           </FrameLayout>
 
                           <TextView
@@ -1030,6 +1340,50 @@ jobs:
                           android:paddingLeft="24dp"
                           android:paddingRight="24dp"
                           android:visibility="invisible" />
+
+                      <TextView
+                          android:id="@+id/doneText"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:fontFamily="sans-serif-medium"
+                          android:gravity="center"
+                          android:paddingLeft="28dp"
+                          android:paddingRight="28dp"
+                          android:text="You can now unplug your device"
+                          android:textColor="#D0D0D0"
+                          android:textSize="28sp"
+                          android:visibility="gone" />
+
+                      <LinearLayout
+                          android:id="@+id/heatBox"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_gravity="center"
+                          android:gravity="center_horizontal"
+                          android:orientation="vertical"
+                          android:paddingLeft="24dp"
+                          android:paddingRight="24dp"
+                          android:visibility="gone">
+
+                          <TextView
+                              android:id="@+id/heatTitle"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:fontFamily="sans-serif-medium"
+                              android:gravity="center"
+                              android:text="Device is overheating"
+                              android:textColor="#E24B4A"
+                              android:textSize="28sp" />
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="10dp"
+                              android:text="Please unplug"
+                              android:textColor="#B5605F"
+                              android:textSize="20sp" />
+                      </LinearLayout>
                   </FrameLayout>
               </LinearLayout>
 
@@ -1040,6 +1394,15 @@ jobs:
                   android:layout_gravity="bottom"
                   android:visibility="invisible" />
           </FrameLayout>
+          CD_EOF_END
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'CD_EOF_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@android:color/black" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+              <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
           CD_EOF_END
           mkdir -p app/src/main/res/values
           cat > app/src/main/res/values/styles.xml <<'CD_EOF_END'
@@ -1079,6 +1442,22 @@ jobs:
           rootProject.name = "ChargeDisplay"
           include(":app")
           CD_EOF_END
+
+      - name: Add your sounds (sounds folder in the repo)
+        run: |
+          mkdir -p project/app/src/main/res/raw
+          if [ -d sounds ]; then
+            for f in sounds/*; do
+              [ -f "$f" ] || continue
+              ext=$(echo "${f##*.}" | tr 'A-Z' 'a-z')
+              case "$ext" in mp3|ogg|wav|m4a) ;; *) continue ;; esac
+              base=$(basename "$f")
+              name=$(echo "${base%.*}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '_')
+              cp "$f" "project/app/src/main/res/raw/$name.$ext"
+              echo "Added sound: $name.$ext"
+            done
+          fi
+          ls project/app/src/main/res/raw || true
 
       - uses: actions/setup-java@v4
         with:
