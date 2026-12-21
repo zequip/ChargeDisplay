@@ -9,7 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Recreate project files
         run: |
@@ -71,10 +71,10 @@ jobs:
 
                   <activity
                       android:name=".MainActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
                       android:exported="true"
                       android:excludeFromRecents="true"
-                      android:screenOrientation="portrait">
+                      android:screenOrientation="sensor">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -216,6 +216,7 @@ jobs:
           import android.animation.Keyframe
           import android.animation.ObjectAnimator
           import android.animation.PropertyValuesHolder
+          import android.animation.ValueAnimator
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.BroadcastReceiver
@@ -224,7 +225,6 @@ jobs:
           import android.content.IntentFilter
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
-          import android.hardware.SensorManager
           import android.media.AudioAttributes
           import android.media.MediaPlayer
           import android.media.RingtoneManager
@@ -238,12 +238,11 @@ jobs:
           import android.text.format.DateFormat
           import android.util.TypedValue
           import android.view.Gravity
-          import android.view.OrientationEventListener
+          import android.view.Surface
           import android.view.View
           import android.view.ViewGroup
           import android.view.WindowManager
           import android.view.animation.AccelerateDecelerateInterpolator
-          import android.view.animation.AccelerateInterpolator
           import android.view.animation.DecelerateInterpolator
           import android.view.animation.LinearInterpolator
           import android.widget.CheckBox
@@ -272,7 +271,8 @@ jobs:
           private const val SCREEN_OFF_AFTER_SOUND_MS = 5 * 60 * 1000L   // screen turns off this long after the sound
           private const val PIXEL_SHIFT_DP = 10                          // AMOLED burn-in protection, shifts the layout every minute
           private const val CLOCK_SIZE_RATIO = 0.42f                     // clock text size as a fraction of screen width
-          private const val CLOCK_LINE = 0.92f                           // clock line height as a fraction of the text size
+          private const val CLOCK_LINE = 0.92f                           // distance between the two clock rows, as a fraction of the text size
+          private const val SPIN_MS = 350L                               // how long the elements take to spin upright after turning the phone
 
           private const val DEFAULT_OVERHEAT_C = 42f        // default overheating limit (long-press the green bar to change it)
           private const val TOP_SPEED_ON_W = 40f            // "top speed" look above this charging power
@@ -283,21 +283,25 @@ jobs:
               "for t in system global secure; do echo \"== \$t\"; settings list \$t 2>&1 | grep -i -E 'charg|boost|speed|turbo' | head -n 20; done; " +
               "echo '== props'; getprop 2>&1 | grep -i -E 'charg|boost|turbo|fast' | head -n 30"
 
-          private enum class Mode { CHARGING, TOP_SPEED, DONE, HEAT }
+          private enum class Mode { WAITING, CHARGING, TOP_SPEED, DONE, HEAT }
 
           private const val GREEN = 0xFF97C459.toInt()
           private const val RED = 0xFFE24B4A.toInt()
           private const val YELLOW = 0xFFF2C14E.toInt()
           private const val LIGHT = 0xFFD0D0D0.toInt()
+          private const val SOFT = 0xFFD6D6D6.toInt()
           private const val GRAY = 0xFF777777.toInt()
+          private const val DARK_GRAY = 0xFF555555.toInt()
 
           /** A center point (in pixels, window coordinates) and a scale. */
           private class P(val x: Float, val y: Float, val s: Float = 1f)
 
-          /** Where every section goes for one way of holding the phone. */
+          /** Where every section goes for the current way of holding the phone. */
           private class Lay(
               val clock: P,
-              val bar: P,
+              val bolt: P,
+              val pct: P,
+              val watt: P,
               val foot: P,
               val graphCx: Float,
               val graphCy: Float,
@@ -316,12 +320,13 @@ jobs:
               private lateinit var date: TextView
               private lateinit var clockH: TextView
               private lateinit var clockM: TextView
-              private lateinit var idlePct: TextView
               private lateinit var pctText: TextView
               private lateinit var wattText: TextView
               private lateinit var boltBox: View
               private lateinit var boltRing: View
               private lateinit var bolt: ImageView
+              private lateinit var orbit: View
+              private lateinit var plug: View
               private lateinit var unplugBox: View
               private lateinit var socketImg: ImageView
               private lateinit var plugPullImg: ImageView
@@ -329,9 +334,6 @@ jobs:
               private lateinit var doneText: View
               private lateinit var heatBox: View
               private lateinit var heatTitle: View
-              private lateinit var orbit: View
-              private lateinit var plug: View
-              private lateinit var waiting: View
               private lateinit var info: LinearLayout
               private lateinit var graph: GraphView
               private val values = mutableListOf<TextView>()   // 0 full in, 1 temp, 2 voltage, 3 current, 4 health, 5 cycles
@@ -359,19 +361,17 @@ jobs:
               private var lastWatts = 0f
               private var unplugAnim: Animator? = null
               private var heatAnim: Animator? = null
+              private var fullInPulse: ValueAnimator? = null
               private val players = mutableListOf<MediaPlayer>()
 
-              // How the phone is held: 0 = upright, 90 = camera side to the right, 270 = camera side to the left
-              private var th = 0
-              private var cum = 0f                  // cumulative turning angle, so turns always take the short way
-              private var transitioning = false
-              private var pendingTh: Int? = null
-              private var orientationListener: OrientationEventListener? = null
+              private var lastRot = -1   // last known screen rotation (Surface.ROTATION_*)
 
               private val winW: Float
                   get() = if (root.width > 0) root.width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
               private val winH: Float
                   get() = if (root.height > 0) root.height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+              private val natW: Float get() = minOf(winW, winH)   // the phone's width when held upright
+              private val natH: Float get() = maxOf(winW, winH)   // the phone's height when held upright
               private val graphHeight: Float
                   get() = dp(64).toFloat()
 
@@ -385,11 +385,9 @@ jobs:
                   }
               }
 
-              /** Re-places everything when a section changes size (for example "9 W" becoming "10 W"). */
+              /** Re-places everything when the window or a section changes size (turning the phone, "9 W" becoming "10 W"). */
               private val relayout = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-                  if ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT)) {
-                      if (!transitioning) applyLayout(computeLayout(th), false)
-                  }
+                  if ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT)) onRelayout()
               }
 
               private var failed = false
@@ -408,7 +406,6 @@ jobs:
               private fun showError(e: Throwable) {
                   failed = true
                   handler.removeCallbacksAndMessages(null)
-                  orientationListener?.disable()
                   val tv = TextView(this)
                   tv.text = "Charge Display error:\n\n" + android.util.Log.getStackTraceString(e)
                   tv.setTextColor(0xFFFFFFFF.toInt())
@@ -422,10 +419,11 @@ jobs:
               }
 
               private fun setup() {
-                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   WindowCompat.setDecorFitsSystemWindows(window, false)
                   val lp = window.attributes
                   lp.screenBrightness = DIM_BRIGHTNESS
+                  // Turning the phone switches instantly; the elements then spin upright by themselves
+                  lp.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
                   if (Build.VERSION.SDK_INT >= 28) {
                       lp.layoutInDisplayCutoutMode =
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -441,7 +439,6 @@ jobs:
                   date = findViewById(R.id.date)
                   clockH = findViewById(R.id.clockH)
                   clockM = findViewById(R.id.clockM)
-                  idlePct = findViewById(R.id.idlePct)
                   pctText = findViewById(R.id.pctText)
                   wattText = findViewById(R.id.wattText)
                   boltBox = findViewById(R.id.boltBox)
@@ -449,7 +446,6 @@ jobs:
                   bolt = findViewById(R.id.bolt)
                   orbit = findViewById(R.id.orbit)
                   plug = findViewById(R.id.plug)
-                  waiting = findViewById(R.id.waiting)
                   unplugBox = findViewById(R.id.unplugBox)
                   socketImg = findViewById(R.id.socketImg)
                   plugPullImg = findViewById(R.id.plugPullImg)
@@ -467,22 +463,26 @@ jobs:
                       Locale.getDefault()
                   )
 
-                  // The two clock rows have a fixed line height so the digits sit close together
-                  val size = resources.displayMetrics.widthPixels * CLOCK_SIZE_RATIO
-                  val lineH = (size * CLOCK_LINE).roundToInt()
-                  for (t in listOf(clockH, clockM)) {
-                      t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
-                      (t.layoutParams as LinearLayout.LayoutParams).height = lineH
-                  }
+                  // Clock: both rows use their natural height (nothing gets cut off); the second row is pulled up
+                  val metrics = resources.displayMetrics
+                  val shortSide = minOf(metrics.widthPixels, metrics.heightPixels)
+                  val size = shortSide * CLOCK_SIZE_RATIO
+                  for (t in listOf(clockH, clockM)) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+                  val fm = clockH.paint.fontMetrics
+                  val natural = fm.descent - fm.ascent
+                  (clockM.layoutParams as LinearLayout.LayoutParams).topMargin = (size * CLOCK_LINE - natural).roundToInt()
+
+                  // The footer keeps the phone's upright width, whichever way the phone is held
+                  footerBlock.layoutParams.width = shortSide
 
                   buildInfoGrid()
 
                   // Long-press the green bar for the settings, the clock for the debug window
                   val openLimit = View.OnLongClickListener { showLimitDialog(); true }
-                  for (v in listOf<View>(idlePct, pctText, wattText, boltBox)) v.setOnLongClickListener(openLimit)
+                  for (v in listOf<View>(pctText, wattText, boltBox)) v.setOnLongClickListener(openLimit)
                   clockBlock.setOnLongClickListener { showDebug(); true }
 
-                  for (v in listOf<View>(root, clockBlock, idlePct, pctText, wattText, boltBox, footerBlock)) {
+                  for (v in listOf<View>(root, clockBlock, pctText, wattText, boltBox, footerBlock)) {
                       v.addOnLayoutChangeListener(relayout)
                   }
 
@@ -495,21 +495,6 @@ jobs:
                   filter.addAction(Intent.ACTION_POWER_CONNECTED)
                   filter.addAction(Intent.ACTION_POWER_DISCONNECTED)
                   ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-
-                  // Reads the phone's sensor directly, so it works even when rotation is locked.
-                  // The window itself stays upright; the sections turn in place instead.
-                  orientationListener = object : OrientationEventListener(this, SensorManager.SENSOR_DELAY_NORMAL) {
-                      override fun onOrientationChanged(o: Int) {
-                          if (o == ORIENTATION_UNKNOWN) return
-                          val target = when {
-                              o <= 35 || o >= 325 -> 0
-                              abs(o - 90) <= 35 -> 90
-                              abs(o - 270) <= 35 -> 270
-                              else -> return   // upside down or in between: keep what we have
-                          }
-                          if (target != th) requestTurn(target)
-                      }
-                  }
               }
 
               override fun onResume() {
@@ -517,14 +502,12 @@ jobs:
                   if (failed) return
                   handler.post(tick)
                   handler.postDelayed(pixelShift, 60_000L)
-                  orientationListener?.let { if (it.canDetectOrientation()) it.enable() }
               }
 
               override fun onPause() {
                   super.onPause()
                   handler.removeCallbacks(tick)
                   handler.removeCallbacks(pixelShift)
-                  orientationListener?.disable()
               }
 
               override fun onDestroy() {
@@ -534,6 +517,7 @@ jobs:
                   shizuku?.stop()
                   unplugAnim?.cancel()
                   heatAnim?.cancel()
+                  fullInPulse?.cancel()
                   try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
                   players.forEach { try { it.release() } catch (_: Exception) {} }
                   players.clear()
@@ -594,7 +578,8 @@ jobs:
                   val tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
                   val volts = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000f
 
-                  // Charging current. Some phones report microamps, others milliamps, and the sign varies.
+                  // Current: charging current when plugged in, draining current when not.
+                  // Some phones report microamps, others milliamps, and the sign varies.
                   val rawInt = try {
                       bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
                   } catch (_: Exception) {
@@ -606,7 +591,6 @@ jobs:
                   avgAmps = if (avgAmps == 0f) amps else avgAmps * 0.9f + amps * 0.1f
                   lastWatts = watts
 
-                  idlePct.text = "$pct%"
                   pctText.text = "$pct%"
 
                   // Unplugged after having been plugged: close and leave no trace
@@ -622,8 +606,11 @@ jobs:
                   val isFull = plugged && (status == BatteryManager.BATTERY_STATUS_FULL || pct >= 100)
 
                   // Info grid
-                  val fullIn = if (isFull) "Full" else fullInText(bm, pct)
-                  values[0].text = fullIn
+                  values[0].text = when {
+                      !chargingShown -> "waiting"
+                      isFull -> "Full"
+                      else -> fullInText(bm, pct)
+                  }
                   values[1].text = String.format(Locale.getDefault(), "%.1f °C", tempC)
                   values[1].setTextColor(if (tempC >= overheatC) RED else LIGHT)
                   values[2].text = String.format(Locale.getDefault(), "%.1f V", volts)
@@ -664,21 +651,20 @@ jobs:
                   // "Top speed" charging is detected by the charging power
                   if (watts >= TOP_SPEED_ON_W) topSpeed = true else if (watts < TOP_SPEED_OFF_W) topSpeed = false
 
-                  if (chargingShown) {
-                      val done = soundPlayed && isFull
-                      applyMode(
-                          when {
-                              overheating -> Mode.HEAT
-                              done -> Mode.DONE
-                              topSpeed -> Mode.TOP_SPEED
-                              else -> Mode.CHARGING
-                          }
-                      )
-                      wattText.text = when (mode) {
-                          Mode.DONE -> "Full"
-                          Mode.HEAT -> String.format(Locale.getDefault(), "%.1f °C", tempC)
-                          else -> "${watts.roundToInt()} W"
+                  val done = soundPlayed && isFull
+                  applyMode(
+                      when {
+                          !chargingShown -> Mode.WAITING
+                          overheating -> Mode.HEAT
+                          done -> Mode.DONE
+                          topSpeed -> Mode.TOP_SPEED
+                          else -> Mode.CHARGING
                       }
+                  )
+                  wattText.text = when (mode) {
+                      Mode.DONE -> "Full"
+                      Mode.HEAT -> String.format(Locale.getDefault(), "%.1f °C", tempC)
+                      else -> "${watts.roundToInt()} W"
                   }
               }
 
@@ -859,7 +845,7 @@ jobs:
                   val sb = StringBuilder()
                   sb.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
                   sb.append("Mode: ").append(mode).append('\n')
-                  sb.append("Phone turned: ").append(th).append(" degrees\n")
+                  sb.append("Screen rotation: ").append(lastRot).append('\n')
                   sb.append("Overheating limit: ").append(overheatC.roundToInt()).append(" °C\n")
                   sb.append("Charging power: ").append(lastWatts.roundToInt()).append(" W (top speed above ")
                       .append(TOP_SPEED_ON_W.roundToInt()).append(" W)\n")
@@ -918,179 +904,148 @@ jobs:
               }
 
               // ----------------------------------------------------------------------
-              // Layout: three sections + the graph. When the phone is turned, each
-              // section (and each item of the green bar) turns in place.
+              // Layout. Every element keeps its place ON THE PHONE. When the phone is
+              // turned, the system rotates the window and each element spins upright
+              // around its own center.
               // ----------------------------------------------------------------------
-
-              /** Converts a point seen by the person holding the phone into window coordinates. */
-              private fun toWindow(vx: Float, vy: Float, t: Int): Pair<Float, Float> {
-                  val vw = if (t == 0) winW else winH
-                  val vh = if (t == 0) winH else winW
-                  val dx = vx - vw / 2f
-                  val dy = vy - vh / 2f
-                  val r = Math.toRadians((-t).toDouble())
-                  val c = Math.cos(r).toFloat()
-                  val s = Math.sin(r).toFloat()
-                  return Pair(winW / 2f + dx * c - dy * s, winH / 2f + dx * s + dy * c)
+              @Suppress("DEPRECATION")
+              private fun currentRotation(): Int = try {
+                  windowManager.defaultDisplay.rotation
+              } catch (_: Exception) {
+                  Surface.ROTATION_0
               }
 
-              private fun computeLayout(t: Int): Lay {
-                  val vw = if (t == 0) winW else winH
-                  val vh = if (t == 0) winH else winW
-                  val gh = graphHeight
-                  val clockPx = maxOf(1f, clockBlock.height.toFloat())
-                  if (t == 0) {
-                      return Lay(
-                          clock = P(winW / 2f, 0.085f * winH + clockPx / 2f),
-                          bar = P(winW / 2f, 0.557f * winH),
-                          foot = P(winW / 2f, 0.773f * winH),
-                          graphCx = winW / 2f,
-                          graphCy = winH - gh / 2f,
-                          graphW = winW
-                      )
-                  }
-                  // Landscape: the clock stays on the camera side, the info on the other side, the green bar between
-                  val cameraLeft = t == 270
-                  val clockVx = (if (cameraLeft) 0.225f else 0.775f) * vw
-                  val footVx = (if (cameraLeft) 0.775f else 0.225f) * vw
-                  val sClock = minOf(0.85f, 0.66f * vh / clockPx)
-                  val c = toWindow(clockVx, 0.407f * vh, t)
-                  val b = toWindow(0.5f * vw, 0.407f * vh, t)
-                  val f = toWindow(footVx, 0.403f * vh, t)
-                  val g = toWindow(vw / 2f, vh - gh / 2f, t)
-                  return Lay(
-                      clock = P(c.first, c.second, sClock),
-                      bar = P(b.first, b.second),
-                      foot = P(f.first, f.second, 0.85f),
-                      graphCx = g.first,
-                      graphCy = g.second,
-                      graphW = vw
-                  )
+              /** Converts a point on the phone (as when held upright) into window coordinates for the current rotation. */
+              private fun natToWin(x: Float, y: Float, rot: Int): Pair<Float, Float> = when (rot) {
+                  Surface.ROTATION_90 -> Pair(y, natW - x)
+                  Surface.ROTATION_180 -> Pair(natW - x, natH - y)
+                  Surface.ROTATION_270 -> Pair(natH - y, x)
+                  else -> Pair(x, y)
               }
 
               private fun barGap(): Float = if (mode == Mode.TOP_SPEED) dp(52).toFloat() else dp(42).toFloat()
 
-              private fun place(v: View, cx: Float, cy: Float, s: Float, animate: Boolean, dur: Long) {
+              private fun computeLayout(rot: Int): Lay {
+                  val nw = natW
+                  val nh = natH
+                  val landscape = rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270
+                  val clockPx = maxOf(1f, clockBlock.height.toFloat())
+
+                  val c = natToWin(nw / 2f, 0.085f * nh + clockPx / 2f, rot)
+                  var clock = P(c.first, c.second, 1f)
+                  if (landscape) {
+                      // The clock is the only thing that moves a little: it must clear the graph at the bottom
+                      val top = dp(20).toFloat()
+                      val avail = winH - graphHeight - dp(8) - top
+                      val s = minOf(1f, avail / clockPx)
+                      if (s < 1f || c.second + clockPx / 2f > winH - graphHeight - dp(8)) {
+                          clock = P(c.first, top + clockPx * s / 2f, s)
+                      }
+                  }
+
+                  val barY = 0.557f * nh
+                  val gap = barGap()
+                  val b = natToWin(nw / 2f, barY, rot)
+                  val p = natToWin(nw / 2f - gap - pctText.width / 2f, barY, rot)
+                  val w = natToWin(nw / 2f + gap + wattText.width / 2f, barY, rot)
+                  val f = natToWin(nw / 2f, 0.78f * nh, rot)
+                  return Lay(
+                      clock = clock,
+                      bolt = P(b.first, b.second),
+                      pct = P(p.first, p.second),
+                      watt = P(w.first, w.second),
+                      foot = P(f.first, f.second),
+                      graphCx = winW / 2f,
+                      graphCy = winH - graphHeight / 2f,
+                      graphW = winW
+                  )
+              }
+
+              private fun place(v: View, p: P) {
                   val w = v.width.toFloat()
                   val h = v.height.toFloat()
                   if (w <= 0f || h <= 0f) return
-                  val tx = cx - w / 2f
-                  val ty = cy - h / 2f
-                  if (animate) {
-                      v.animate()
-                          .translationX(tx).translationY(ty)
-                          .rotation(-cum)
-                          .scaleX(s).scaleY(s)
-                          .setDuration(dur)
-                          .setInterpolator(AccelerateDecelerateInterpolator())
-                          .start()
-                  } else {
-                      v.animate().cancel()
-                      v.translationX = tx
-                      v.translationY = ty
-                      v.rotation = -cum
-                      v.scaleX = s
-                      v.scaleY = s
+                  v.animate().cancel()
+                  v.translationX = p.x - w / 2f
+                  v.translationY = p.y - h / 2f
+                  v.rotation = 0f
+                  v.scaleX = p.s
+                  v.scaleY = p.s
+              }
+
+              private fun applyLayout(l: Lay) {
+                  place(clockBlock, l.clock)
+                  place(footerBlock, l.foot)
+                  place(boltBox, l.bolt)
+                  place(pctText, l.pct)
+                  place(wattText, l.watt)
+              }
+
+              private fun onRelayout() {
+                  if (failed) return
+                  val rot = currentRotation()
+                  val l = computeLayout(rot)
+                  applyLayout(l)
+                  if (rot != lastRot) {
+                      val old = lastRot
+                      lastRot = rot
+                      fitGraph(l, if (graph.visibility == View.VISIBLE) graphHeight * 1.6f else 0f)
+                      if (old != -1) spinUpright(old, rot, l)
                   }
               }
 
-              private fun applyLayout(l: Lay, animate: Boolean, dur: Long = 600L) {
-                  place(clockBlock, l.clock.x, l.clock.y, l.clock.s, animate, dur)
-                  place(footerBlock, l.foot.x, l.foot.y, l.foot.s, animate, dur)
-                  // The green bar keeps its row in the window; each item only turns around its own center
-                  val gap = barGap()
-                  place(idlePct, l.bar.x, l.bar.y, 1f, animate, dur)
-                  place(boltBox, l.bar.x, l.bar.y, 1f, animate, dur)
-                  place(pctText, l.bar.x - gap - pctText.width / 2f, l.bar.y, 1f, animate, dur)
-                  place(wattText, l.bar.x + gap + wattText.width / 2f, l.bar.y, 1f, animate, dur)
-              }
-
-              /** Direction "down as seen by the person" in window coordinates, times a distance. */
-              private fun slideVector(t: Int, d: Float): Pair<Float, Float> {
-                  val r = Math.toRadians((-t).toDouble())
-                  return Pair((-Math.sin(r) * d).toFloat(), (Math.cos(r) * d).toFloat())
+              /** After turning the phone, each element first looks turned with the phone, then spins upright in place. */
+              private fun spinUpright(oldRot: Int, newRot: Int, l: Lay) {
+                  var d = ((oldRot - newRot) * 90) % 360
+                  if (d > 180) d -= 360
+                  if (d <= -180) d += 360
+                  for (v in listOf(clockBlock, footerBlock, boltBox, pctText, wattText)) {
+                      v.rotation = d.toFloat()
+                      v.animate()
+                          .rotation(0f)
+                          .setDuration(SPIN_MS)
+                          .setInterpolator(AccelerateDecelerateInterpolator())
+                          .start()
+                  }
+                  if (graph.visibility == View.VISIBLE) {
+                      val (tx, ty) = graphTarget(l)
+                      graph.animate()
+                          .translationX(tx).translationY(ty)
+                          .setStartDelay(120L)
+                          .setDuration(250L)
+                          .setInterpolator(DecelerateInterpolator(2f))
+                          .start()
+                  }
               }
 
               private fun graphTarget(l: Lay): Pair<Float, Float> =
                   Pair(l.graphCx - l.graphW / 2f, l.graphCy - graphHeight / 2f)
 
-              /** Puts the graph on its edge, pushed out of the screen by `hiddenBy` pixels. */
-              private fun setGraphGeometry(l: Lay, hiddenBy: Float) {
+              /** Puts the graph along the bottom edge, pushed out of the screen by `hiddenBy` pixels. */
+              private fun fitGraph(l: Lay, hiddenBy: Float) {
                   val lp = graph.layoutParams
                   if (lp.width != l.graphW.roundToInt()) {
                       lp.width = l.graphW.roundToInt()
                       graph.layoutParams = lp
                   }
                   val (tx, ty) = graphTarget(l)
-                  val (ox, oy) = slideVector(th, hiddenBy)
                   graph.animate().cancel()
-                  graph.rotation = -cum
-                  graph.translationX = tx + ox
-                  graph.translationY = ty + oy
+                  graph.translationX = tx
+                  graph.translationY = ty + hiddenBy
               }
 
               private fun slideGraphIn(delay: Long) {
-                  val l = computeLayout(th)
-                  setGraphGeometry(l, graphHeight * 1.6f)
+                  val l = computeLayout(currentRotation())
+                  fitGraph(l, graphHeight * 1.6f)
                   graph.alpha = 1f
                   graph.visibility = View.VISIBLE
                   val (tx, ty) = graphTarget(l)
                   graph.animate()
                       .translationX(tx).translationY(ty)
                       .setStartDelay(delay)
-                      .setDuration(900L)
+                      .setDuration(500L)
                       .setInterpolator(DecelerateInterpolator(2f))
                       .start()
-              }
-
-              private fun requestTurn(target: Int) {
-                  if (failed) return
-                  if (transitioning) {
-                      pendingTh = target
-                  } else {
-                      startTurn(target)
-                  }
-              }
-
-              /** The graph slides out through its edge, the sections turn in place, then the graph slides in from the new bottom. */
-              private fun startTurn(newTh: Int) {
-                  transitioning = true
-                  val graphShown = graph.visibility == View.VISIBLE
-                  if (graphShown) {
-                      val (ox, oy) = slideVector(th, graphHeight * 1.6f)
-                      graph.animate()
-                          .translationX(graph.translationX + ox)
-                          .translationY(graph.translationY + oy)
-                          .setDuration(300L)
-                          .setInterpolator(AccelerateInterpolator())
-                          .start()
-                  }
-                  handler.postDelayed({
-                      val d = ((newTh - th) % 360 + 540) % 360 - 180
-                      cum += d.toFloat()
-                      th = newTh
-                      val l = computeLayout(th)
-                      applyLayout(l, true, 600L)
-                      if (graphShown) setGraphGeometry(l, graphHeight * 1.6f)
-                  }, 320L)
-                  handler.postDelayed({
-                      if (graphShown) {
-                          val l = computeLayout(th)
-                          val (tx, ty) = graphTarget(l)
-                          graph.animate()
-                              .translationX(tx).translationY(ty)
-                              .setDuration(350L)
-                              .setInterpolator(DecelerateInterpolator(2f))
-                              .start()
-                      }
-                  }, 980L)
-                  handler.postDelayed({
-                      transitioning = false
-                      applyLayout(computeLayout(th), false)
-                      val next = pendingTh
-                      pendingTh = null
-                      if (next != null && next != th) startTurn(next)
-                  }, 1380L)
               }
 
               // ----------------------------------------------------------------------
@@ -1098,20 +1053,11 @@ jobs:
               // ----------------------------------------------------------------------
               private fun showCharging() {
                   chargingShown = true
+                  // From now on the screen stays on; while unplugged it follows the normal screen timeout
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-                  // waiting animation fades out and disappears completely
-                  waiting.animate().alpha(0f).setDuration(250L).withEndAction {
-                      waiting.visibility = View.GONE
-                      waitAnimators.forEach { it.cancel() }
-                  }.start()
-                  idlePct.visibility = View.GONE
-                  pctText.visibility = View.VISIBLE
-                  boltBox.visibility = View.VISIBLE
-                  wattText.visibility = View.VISIBLE
-
-                  // info and graph slide in from the bottom
-                  slideIn(info, dp(260), 300L)
-                  slideGraphIn(450L)
+                  waitAnimators.forEach { it.cancel() }
+                  slideGraphIn(200L)
 
                   loop(bolt, chargeAnimators,
                       PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.15f),
@@ -1132,15 +1078,19 @@ jobs:
                   val color = when (m) {
                       Mode.TOP_SPEED -> YELLOW
                       Mode.HEAT -> RED
-                      else -> GREEN
+                      Mode.CHARGING, Mode.DONE -> GREEN
+                      Mode.WAITING -> SOFT
                   }
                   pctText.setTextColor(color)
                   wattText.setTextColor(color)
 
                   val charging = m == Mode.CHARGING || m == Mode.TOP_SPEED
+                  val waitingMode = m == Mode.WAITING
+                  orbit.visibility = if (waitingMode) View.VISIBLE else View.GONE
+                  plug.visibility = if (waitingMode) View.VISIBLE else View.GONE
                   bolt.visibility = if (charging) View.VISIBLE else View.GONE
                   boltRing.visibility = if (charging) View.VISIBLE else View.GONE
-                  unplugBox.visibility = if (charging) View.GONE else View.VISIBLE
+                  unplugBox.visibility = if (charging || waitingMode) View.GONE else View.VISIBLE
 
                   if (charging) {
                       val top = m == Mode.TOP_SPEED
@@ -1152,14 +1102,18 @@ jobs:
                       ring.setColor(0x00000000)
                       ring.setStroke((1.5f * resources.displayMetrics.density).roundToInt(), color)
                       boltRing.background = ring
-                  } else {
-                      socketImg.setColorFilter(if (m == Mode.HEAT) 0xFF7A2E2D.toInt() else 0xFF555555.toInt())
+                  } else if (!waitingMode) {
+                      socketImg.setColorFilter(if (m == Mode.HEAT) 0xFF7A2E2D.toInt() else DARK_GRAY)
                       plugPullImg.setColorFilter(color)
                       if (unplugAnim == null) startUnplugAnimation()
                   }
 
-                  // footer: info grid while charging, a message when full or overheating
-                  info.visibility = if (charging) View.VISIBLE else View.GONE
+                  // "waiting" in the info grid pulses between white and gray while unplugged
+                  if (waitingMode) startFullInPulse() else stopFullInPulse()
+
+                  // footer: info grid normally, a message when full or overheating
+                  val showInfo = charging || waitingMode
+                  info.visibility = if (showInfo) View.VISIBLE else View.GONE
                   doneText.visibility = if (m == Mode.DONE) View.VISIBLE else View.GONE
                   heatBox.visibility = if (m == Mode.HEAT) View.VISIBLE else View.GONE
                   if (m == Mode.DONE) fadeIn(doneText)
@@ -1170,12 +1124,12 @@ jobs:
                       stopHeatPulse()
                   }
 
-                  if (!transitioning) applyLayout(computeLayout(th), false)
+                  onRelayout()
               }
 
               private fun fadeIn(v: View) {
                   v.alpha = 0f
-                  v.animate().alpha(1f).setDuration(400L).start()
+                  v.animate().alpha(1f).setDuration(250L).start()
               }
 
               private fun resize(v: View, w: Int, h: Int) {
@@ -1183,6 +1137,23 @@ jobs:
                   lp.width = w
                   lp.height = h
                   v.layoutParams = lp
+              }
+
+              private fun startFullInPulse() {
+                  if (fullInPulse != null) return
+                  val a = ValueAnimator.ofArgb(SOFT, DARK_GRAY)
+                  a.duration = 1100L
+                  a.repeatCount = ValueAnimator.INFINITE
+                  a.repeatMode = ValueAnimator.REVERSE
+                  a.addUpdateListener { values[0].setTextColor(it.animatedValue as Int) }
+                  a.start()
+                  fullInPulse = a
+              }
+
+              private fun stopFullInPulse() {
+                  fullInPulse?.cancel()
+                  fullInPulse = null
+                  values[0].setTextColor(LIGHT)
               }
 
               /** The plug pulls away from the socket and comes back, forever. */
@@ -1235,27 +1206,14 @@ jobs:
                   heatTitle.scaleY = 1f
               }
 
-              private fun slideIn(v: View, distance: Int, delay: Long) {
-                  v.translationY = distance.toFloat()
-                  v.alpha = 0f
-                  v.visibility = View.VISIBLE
-                  v.animate()
-                      .translationY(0f)
-                      .alpha(1f)
-                      .setStartDelay(delay)
-                      .setDuration(900L)
-                      .setInterpolator(DecelerateInterpolator(2f))
-                      .start()
-              }
-
               private fun startWaitingAnimations() {
                   loop(orbit, waitAnimators,
                       PropertyValuesHolder.ofFloat(View.ROTATION, 0f, 360f),
-                      duration = 8000L, reverse = false, linear = true
+                      duration = 6000L, reverse = false, linear = true
                   )
                   loop(plug, waitAnimators,
-                      PropertyValuesHolder.ofFloat(View.ALPHA, 0.25f, 0.9f),
-                      duration = 1200L, reverse = true
+                      PropertyValuesHolder.ofFloat(View.ALPHA, 0.3f, 0.95f),
+                      duration = 1100L, reverse = true
                   )
               }
 
@@ -1460,7 +1418,7 @@ jobs:
               android:viewportWidth="24"
               android:viewportHeight="24">
               <path
-                  android:fillColor="#BDBDBD"
+                  android:fillColor="#D6D6D6"
                   android:pathData="M9,2h2v5h-2z M13,2h2v5h-2z M7,7h10v4c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5z M11,16h2v6h-2z" />
           </vector>
           CD_EOF_END
@@ -1496,7 +1454,7 @@ jobs:
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
               <stroke
                   android:width="1.5dp"
-                  android:color="#555555"
+                  android:color="#777777"
                   android:dashWidth="5dp"
                   android:dashGap="5dp" />
               <solid android:color="#00000000" />
@@ -1563,37 +1521,45 @@ jobs:
                           android:textStyle="bold" />
                   </LinearLayout>
 
-                  <!-- Section 2: the green bar. Each item turns in place on its own. -->
-                  <TextView
-                      android:id="@+id/idlePct"
-                      android:layout_width="wrap_content"
-                      android:layout_height="wrap_content"
-                      android:padding="8dp"
-                      android:textColor="#777777"
-                      android:textSize="24sp" />
-
+                  <!-- Section 2: the green bar. Each item stays in its place. -->
                   <TextView
                       android:id="@+id/pctText"
                       android:layout_width="wrap_content"
                       android:layout_height="wrap_content"
                       android:padding="8dp"
-                      android:textColor="#97C459"
-                      android:textSize="26sp"
-                      android:visibility="gone" />
+                      android:textColor="#D6D6D6"
+                      android:textSize="26sp" />
 
                   <FrameLayout
                       android:id="@+id/boltBox"
                       android:layout_width="90dp"
                       android:layout_height="90dp"
-                      android:clipChildren="false"
-                      android:visibility="gone">
+                      android:clipChildren="false">
 
+                      <!-- unplugged: dashed ring + plug -->
+                      <View
+                          android:id="@+id/orbit"
+                          android:layout_width="66dp"
+                          android:layout_height="66dp"
+                          android:layout_gravity="center"
+                          android:background="@drawable/ring_dashed" />
+
+                      <ImageView
+                          android:id="@+id/plug"
+                          android:layout_width="30dp"
+                          android:layout_height="30dp"
+                          android:layout_gravity="center"
+                          android:contentDescription="Waiting for charger"
+                          android:src="@drawable/ic_plug" />
+
+                      <!-- charging: ring + bolt -->
                       <View
                           android:id="@+id/boltRing"
                           android:layout_width="66dp"
                           android:layout_height="66dp"
                           android:layout_gravity="center"
-                          android:background="@drawable/ring_green" />
+                          android:background="@drawable/ring_green"
+                          android:visibility="gone" />
 
                       <ImageView
                           android:id="@+id/bolt"
@@ -1601,8 +1567,10 @@ jobs:
                           android:layout_height="45dp"
                           android:layout_gravity="center"
                           android:contentDescription="Charging"
-                          android:src="@drawable/ic_bolt" />
+                          android:src="@drawable/ic_bolt"
+                          android:visibility="gone" />
 
+                      <!-- fully charged / overheating: plug pulling away -->
                       <FrameLayout
                           android:id="@+id/unplugBox"
                           android:layout_width="52dp"
@@ -1632,62 +1600,21 @@ jobs:
                       android:layout_width="wrap_content"
                       android:layout_height="wrap_content"
                       android:padding="8dp"
-                      android:textColor="#97C459"
-                      android:textSize="26sp"
-                      android:visibility="gone" />
+                      android:textColor="#D6D6D6"
+                      android:textSize="26sp" />
 
-                  <!-- Section 3: the footer (waiting, info, fully charged, overheating) -->
+                  <!-- Section 3: the footer (info, fully charged, overheating) -->
                   <FrameLayout
                       android:id="@+id/footerBlock"
                       android:layout_width="match_parent"
                       android:layout_height="250dp">
 
                       <LinearLayout
-                          android:id="@+id/waiting"
-                          android:layout_width="wrap_content"
-                          android:layout_height="wrap_content"
-                          android:layout_gravity="center"
-                          android:gravity="center_horizontal"
-                          android:orientation="vertical">
-
-                          <FrameLayout
-                              android:layout_width="84dp"
-                              android:layout_height="84dp">
-
-                              <View
-                                  android:id="@+id/orbit"
-                                  android:layout_width="77dp"
-                                  android:layout_height="77dp"
-                                  android:layout_gravity="center"
-                                  android:background="@drawable/ring_dashed" />
-
-                              <ImageView
-                                  android:id="@+id/plug"
-                                  android:layout_width="42dp"
-                                  android:layout_height="42dp"
-                                  android:layout_gravity="center"
-                                  android:contentDescription="Waiting for charger"
-                                  android:src="@drawable/ic_plug" />
-                          </FrameLayout>
-
-                          <TextView
-                              android:layout_width="wrap_content"
-                              android:layout_height="wrap_content"
-                              android:layout_marginTop="8dp"
-                              android:text="Waiting for charger"
-                              android:textColor="#777777"
-                              android:textSize="16sp" />
-                      </LinearLayout>
-
-                      <LinearLayout
                           android:id="@+id/info"
-                          android:layout_width="match_parent"
+                          android:layout_width="290dp"
                           android:layout_height="wrap_content"
                           android:layout_gravity="center"
-                          android:orientation="vertical"
-                          android:paddingLeft="24dp"
-                          android:paddingRight="24dp"
-                          android:visibility="invisible" />
+                          android:orientation="vertical" />
 
                       <TextView
                           android:id="@+id/doneText"
@@ -1806,7 +1733,7 @@ jobs:
           fi
           ls project/app/src/main/res/raw || true
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
