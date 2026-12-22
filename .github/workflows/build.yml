@@ -237,7 +237,9 @@ jobs:
           import android.provider.Settings
           import android.text.format.DateFormat
           import android.util.TypedValue
+          import android.view.GestureDetector
           import android.view.Gravity
+          import android.view.MotionEvent
           import android.view.Surface
           import android.view.View
           import android.view.ViewGroup
@@ -266,7 +268,7 @@ jobs:
           // ---------------------------------------------------------------------------
           // Easy-to-tweak settings
           // ---------------------------------------------------------------------------
-          private const val DIM_BRIGHTNESS = 0.05f                       // 0.0 - 1.0 screen brightness while the app is open
+          private const val DIM_BRIGHTNESS = 0f                          // 0.0 (lowest) - 1.0 screen brightness while the app is open
           private const val FULL_SOUND_DELAY_MS = 10 * 60 * 1000L        // sound this long after "fully charged"
           private const val SCREEN_OFF_AFTER_SOUND_MS = 5 * 60 * 1000L   // screen turns off this long after the sound
           private const val PIXEL_SHIFT_DP = 10                          // AMOLED burn-in protection, shifts the layout every minute
@@ -365,6 +367,7 @@ jobs:
               private val players = mutableListOf<MediaPlayer>()
 
               private var lastRot = -1   // last known screen rotation (Surface.ROTATION_*)
+              private var clockBlank = 0f   // empty space under the clock digits, in pixels
 
               private val winW: Float
                   get() = if (root.width > 0) root.width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
@@ -430,6 +433,9 @@ jobs:
                   }
                   window.attributes = lp
 
+                  // Stay visible above the lock screen while the phone is locked (HyperOS may ask for the "Show on lock screen" permission)
+                  if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(true)
+
                   setContentView(R.layout.activity_main)
                   hideSystemBars()
 
@@ -470,6 +476,7 @@ jobs:
                   for (t in listOf(clockH, clockM)) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
                   val fm = clockH.paint.fontMetrics
                   val natural = fm.descent - fm.ascent
+                  clockBlank = fm.descent
                   (clockM.layoutParams as LinearLayout.LayoutParams).topMargin = (size * CLOCK_LINE - natural).roundToInt()
 
                   // The footer keeps the phone's upright width, whichever way the phone is held
@@ -500,6 +507,7 @@ jobs:
               override fun onResume() {
                   super.onResume()
                   if (failed) return
+                  if (chargingShown && !screenOffDone) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   handler.post(tick)
                   handler.postDelayed(pixelShift, 60_000L)
               }
@@ -521,6 +529,28 @@ jobs:
                   try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
                   players.forEach { try { it.release() } catch (_: Exception) {} }
                   players.clear()
+              }
+
+              private val gestures by lazy {
+                  GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+                      override fun onDoubleTap(e: MotionEvent): Boolean {
+                          doubleTapSleep()
+                          return true
+                      }
+                  })
+              }
+
+              override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                  if (!failed) gestures.onTouchEvent(ev)
+                  return super.dispatchTouchEvent(ev)
+              }
+
+              /** Double tap turns the screen off right away, so the phone's own screen-off charging boost can kick in. */
+              private fun doubleTapSleep() {
+                  if (!ShizukuHelper.isReady()) {
+                      Toast.makeText(this, "Turning the screen off right away needs Shizuku", Toast.LENGTH_SHORT).show()
+                  }
+                  turnScreenOff()
               }
 
               override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -590,6 +620,9 @@ jobs:
                   val watts = volts * amps
                   avgAmps = if (avgAmps == 0f) amps else avgAmps * 0.9f + amps * 0.1f
                   lastWatts = watts
+                  // Negative while the battery is draining (not plugged in)
+                  val signedAmps = if (plugged) amps else -amps
+                  val signedWatts = if (plugged) watts else -watts
 
                   pctText.text = "$pct%"
 
@@ -614,7 +647,7 @@ jobs:
                   values[1].text = String.format(Locale.getDefault(), "%.1f °C", tempC)
                   values[1].setTextColor(if (tempC >= overheatC) RED else LIGHT)
                   values[2].text = String.format(Locale.getDefault(), "%.1f V", volts)
-                  values[3].text = String.format(Locale.getDefault(), "%.1f A", amps)
+                  values[3].text = "${(signedAmps * 1000f).roundToInt()} mA"
                   values[4].text = healthText(bm, i)
                   values[5].text = cyclesText(i)
 
@@ -664,7 +697,7 @@ jobs:
                   wattText.text = when (mode) {
                       Mode.DONE -> "Full"
                       Mode.HEAT -> String.format(Locale.getDefault(), "%.1f °C", tempC)
-                      else -> "${watts.roundToInt()} W"
+                      else -> formatWatts(signedWatts)
                   }
               }
 
@@ -741,6 +774,9 @@ jobs:
                   val minutes = ((fast / ua) + (slow / slowCurrent)) * 60f
                   return if (minutes in 1f..1440f) minutes.roundToInt() else -1
               }
+
+              private fun formatWatts(w: Float): String =
+                  String.format(Locale.getDefault(), "%.1f W", if (abs(w) < 0.05f) 0f else w)
 
               private fun formatMinutes(total: Int): String =
                   if (total < 60) "${total}m" else "${total / 60}h ${total % 60}m"
@@ -934,13 +970,17 @@ jobs:
                   val c = natToWin(nw / 2f, 0.085f * nh + clockPx / 2f, rot)
                   var clock = P(c.first, c.second, 1f)
                   if (landscape) {
-                      // The clock is the only thing that moves a little: it must clear the graph at the bottom
-                      val top = dp(20).toFloat()
-                      val avail = winH - graphHeight - dp(8) - top
-                      val s = minOf(1f, avail / clockPx)
-                      if (s < 1f || c.second + clockPx / 2f > winH - graphHeight - dp(8)) {
-                          clock = P(c.first, top + clockPx * s / 2f, s)
-                      }
+                      // Only the digits count, not the empty space under them. The clock moves only as far as needed to clear the graph.
+                      val limit = winH - graphHeight - dp(6)
+                      val topMargin = dp(12).toFloat()
+                      val effH = maxOf(1f, clockPx - clockBlank)
+                      val sc = minOf(1f, (limit - topMargin) / effH)
+                      var center = c.second
+                      val visBottom = center + (clockPx / 2f - clockBlank) * sc
+                      if (visBottom > limit) center -= (visBottom - limit)
+                      val top = center - clockPx / 2f * sc
+                      if (top < topMargin) center += (topMargin - top)
+                      clock = P(c.first, center, sc)
                   }
 
                   val barY = 0.557f * nh
