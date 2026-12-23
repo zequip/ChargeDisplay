@@ -1,0 +1,98 @@
+# Run it by hand: Actions tab -> Release -> Run workflow -> type a version (for example 0.1.0-beta).
+# It builds the signed app, and publishes it on the Releases page as a plain .apk file.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, for example 0.1.0-beta'
+        required: true
+        default: '0.1.0-beta'
+      notes:
+        description: 'What is new in this version (optional)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Add your sounds (sounds folder in the repo)
+        run: |
+          mkdir -p app/src/main/res/raw
+          if [ -d sounds ]; then
+            for f in sounds/*; do
+              [ -f "$f" ] || continue
+              ext=$(echo "${f##*.}" | tr 'A-Z' 'a-z')
+              case "$ext" in mp3|ogg|wav|m4a) ;; *) continue ;; esac
+              base=$(basename "$f")
+              name=$(echo "${base%.*}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '_')
+              cp "$f" "app/src/main/res/raw/$name.$ext"
+              echo "Added sound: $name.$ext"
+            done
+          fi
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Restore the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "The signing secrets are missing. See the README, section Releasing."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build the signed app (retries if the download servers are busy)
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          for i in 1 2 3; do
+            gradle assembleRelease --no-daemon \
+              -PappVersionName="$VERSION" -PappVersionCode="$GITHUB_RUN_NUMBER" && exit 0
+            echo "Build attempt $i failed, waiting before retry"
+            sleep 40
+          done
+          exit 1
+
+      - name: Name the file and check the signature
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "BatteryPeep-v$VERSION.apk"
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          "$APKSIGNER" verify --print-certs "BatteryPeep-v$VERSION.apk"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+          NOTES_INPUT: ${{ github.event.inputs.notes }}
+        run: |
+          FLAG=""
+          case "$VERSION" in *beta*|*alpha*|*rc*) FLAG="--prerelease" ;; esac
+          {
+            if [ -n "$NOTES_INPUT" ]; then printf '%s\n\n' "$NOTES_INPUT"; fi
+            echo "**Install:** download the .apk file below on your phone, open it, and allow installing from this source if Android asks."
+            echo
+            echo "Optional: install Shizuku to unlock the double-tap screen off and the low battery boost box."
+            echo
+            echo "Something wrong? Please open an issue and include the text from the debug window (long-press the clock)."
+          } > notes.md
+          gh release create "v$VERSION" "BatteryPeep-v$VERSION.apk" \
+            --title "BatteryPeep $VERSION" --notes-file notes.md --target "$GITHUB_SHA" $FLAG
