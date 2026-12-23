@@ -11,5 +11,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ChargeDisplay"
+rootProject.name = "BatteryPeep"
 include(":app")

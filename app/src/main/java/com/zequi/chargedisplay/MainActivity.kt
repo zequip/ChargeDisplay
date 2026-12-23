@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
- * The always-on charging screen. This file only connects the pieces:
+ * BatteryPeep: the always-on charging screen. This file only connects the pieces:
  *   BatteryReader -> ChargeLogic -> Screen (what you see) + Placement (where it goes) + Sounds
  */
 class MainActivity : Activity() {
@@ -129,8 +129,8 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (failed) return
-        // After a double tap turned the screen off, keep it on again once it wakes
-        if (chargingShown && !logic.screenOffFinished) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // After a double tap turned the screen off, keep it on again once it wakes (unless the "fully charged" sound already played)
+        if (chargingShown && !logic.screenReleased) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.post(tick)
         handler.postDelayed(pixelShift, 60_000L)
     }
@@ -165,7 +165,7 @@ class MainActivity : Activity() {
         failed = true
         handler.removeCallbacksAndMessages(null)
         val tv = TextView(this)
-        tv.text = "Charge Display error:\n\n" + android.util.Log.getStackTraceString(e)
+        tv.text = "BatteryPeep error:\n\n" + android.util.Log.getStackTraceString(e)
         tv.setTextColor(0xFFFFFFFF.toInt())
         tv.textSize = 12f
         tv.setTextIsSelectable(true)
@@ -246,7 +246,7 @@ class MainActivity : Activity() {
         if (d.playOverheatSound) {
             sounds.play("overheat", RingtoneManager.TYPE_ALARM, AudioAttributes.USAGE_ALARM)
         }
-        if (d.turnScreenOff) turnScreenOff()
+        if (d.releaseScreen) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         if (screen.applyMode(d.mode)) placement.update()
         screen.setWatts(
@@ -268,7 +268,7 @@ class MainActivity : Activity() {
     }
 
     // ----------------------------------------------------------------------
-    // Screen off: double tap, and the end of the "fully charged" sequence
+    // Screen off: double tap
     // ----------------------------------------------------------------------
     private val gestures by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {

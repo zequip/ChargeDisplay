@@ -4,7 +4,6 @@ package com.zequi.chargedisplay
 object Config {
     const val DIM_BRIGHTNESS = 0f                              // 0.0 (lowest) - 1.0 screen brightness while the app is open
     const val FULL_SOUND_DELAY_MS = 10 * 60 * 1000L            // sound this long after "fully charged"
-    const val SCREEN_OFF_AFTER_SOUND_MS = 5 * 60 * 1000L       // screen turns off this long after the sound
     const val PIXEL_SHIFT_DP = 10                              // AMOLED burn-in protection, shifts the layout every minute
     const val CLOCK_SIZE_RATIO = 0.42f                         // clock text size as a fraction of screen width
     const val CLOCK_LINE = 0.92f                               // distance between the two clock rows, as a fraction of the text size

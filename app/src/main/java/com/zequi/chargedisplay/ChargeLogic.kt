@@ -8,21 +8,19 @@ class Decision(
     val mode: Mode,
     val playFullSound: Boolean,
     val playOverheatSound: Boolean,
-    val turnScreenOff: Boolean
+    val releaseScreen: Boolean   // stop keeping the screen awake; the phone's own screen timeout takes over
 )
 
 /** The rules: when it counts as overheating, top speed, fully charged, and when the sounds play. No Android code here. */
 class ChargeLogic {
     private var fullSince = 0L
     private var fullSoundPlayed = false
-    private var fullSoundAt = 0L
-    private var screenOffDone = false
     private var overheating = false
     private var overheatSoundPlayed = false
     private var topSpeed = false
 
-    /** True once the "fully charged" sequence has let the screen go off. */
-    val screenOffFinished: Boolean get() = screenOffDone
+    /** True once the "fully charged" sound has played: from then on the phone's own screen timeout applies. */
+    val screenReleased: Boolean get() = fullSoundPlayed
 
     /**
      * @param charging true once the phone has been plugged in since the app opened
@@ -31,19 +29,15 @@ class ChargeLogic {
     fun decide(r: Reading, charging: Boolean, overheatLimit: Float, nowMs: Long): Decision {
         var playFull = false
         var playHeat = false
-        var screenOff = false
+        var release = false
 
-        // Sound once, 10 minutes after fully charged; screen off 5 minutes after that
+        // Sound once, 10 minutes after fully charged. After it, the screen may go off at the phone's own timeout.
         if (r.isFull) {
             if (fullSince == 0L) fullSince = nowMs
             if (!fullSoundPlayed && nowMs - fullSince >= Config.FULL_SOUND_DELAY_MS) {
                 fullSoundPlayed = true
-                fullSoundAt = nowMs
                 playFull = true
-            }
-            if (fullSoundPlayed && !screenOffDone && nowMs - fullSoundAt >= Config.SCREEN_OFF_AFTER_SOUND_MS) {
-                screenOffDone = true
-                screenOff = true
+                release = true
             }
         } else {
             fullSince = 0L
@@ -79,6 +73,6 @@ class ChargeLogic {
             topSpeed -> Mode.TOP_SPEED
             else -> Mode.CHARGING
         }
-        return Decision(mode, playFull, playHeat, screenOff)
+        return Decision(mode, playFull, playHeat, release)
     }
 }
