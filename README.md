@@ -16,12 +16,20 @@ Open it on your phone and allow installing from this source if Android asks.
 3. Unplug. The app closes by itself.
 
 Things to try:
+- **Tap once**: a small gear appears in the top left for five seconds. Tap it to open the **settings**.
 - **Double tap** anywhere: turns the screen off (needs Shizuku to do it right away).
-- **Long-press the green bar** (percentage, bolt or watts): sets the overheating limit, and has a
-  "low battery boost" box (needs Shizuku).
-- **Long-press the clock**: shows technical info. Please include it when you report a problem.
-- Turn the phone: everything rotates in place, even if your rotation lock is on.
+- Turn the phone: everything rotates in place, and the settings gear stays at the top left.
 - A yellow, taller bolt appears when your phone charges at "top speed" (above about 40 W).
+
+## Settings
+The settings open by themselves the first time, and again when an update adds a new one.
+- **Overheating limit** (35-50 °C): the alarm, the overheating screen and the red temperature start here.
+- **Charging done** (80-100%): at this level the sound plays and the screen says you can unplug.
+  "Full in" counts down to it. At 100% you can also choose to charge ten more minutes first.
+  If your phone stops charging at 80% (battery protection), choose 80%.
+- **Low battery boost** (Shizuku): switches the phone's own low battery boost setting.
+- **Lock the phone when unplugged** (Shizuku): turns the screen off when you unplug.
+- **Show debug info**: technical details. Please include them when you report a problem.
 
 ## What you may need to allow
 - **Show on lock screen** (HyperOS: App info -> Other permissions). Lets the app stay visible when the phone is locked.
@@ -33,7 +41,12 @@ a few phone settings, and keeps one number (your overheating limit) on the phone
 
 ## Feedback
 Open an **Issue** on this page and fill in the form. The most useful thing you can add is the text
-from the debug window (long-press the clock).
+from the debug window (Settings -> Show debug info).
+
+## License
+MIT, see the `LICENSE` file: you may use, copy, change and share this app and its code, as long as you keep
+the copyright notice. It comes with no warranty. BatteryPeep uses the Shizuku API library (Apache License 2.0).
+The alarm sound in the `sounds` folder was made for this project.
 
 ## For developers
 Building: every commit builds a test app by itself (Actions tab -> Build APK -> Artifacts).
@@ -47,7 +60,8 @@ Source files are in `app/src/main/java/com/zequi/chargedisplay` ... see the tabl
 | `ChargeLogic.kt` | The rules: overheating, top speed, fully charged, when sounds play |
 | `Screen.kt` | What you see: texts, colors, animations |
 | `Placement.kt` | Where everything goes, and the turning when the phone is rotated |
-| `Dialogs.kt` | The settings window and the debug window |
+| `SettingsActivity.kt` | The settings page |
+| `Dialogs.kt` | The debug window and the details it shows |
 | `Sounds.kt` | Plays the sounds |
 | `AppSettings.kt` | The saved overheating limit, and reading phone settings |
 | `ShizukuHelper.kt` | Optional Shizuku features |
@@ -57,7 +71,7 @@ Source files are in `app/src/main/java/com/zequi/chargedisplay` ... see the tabl
 
 ### Your own sounds
 Put sound files in the `sounds` folder: `overheat.mp3` (overheating limit reached) and
-`battery_full.mp3` (10 minutes after the battery is full). Without them the phone's default sounds play.
+`battery_full.mp3` (when the "Charging done" level is reached). Without them the phone's default sounds play.
 
 ### Releasing
 One-time setup: add four secrets (Settings -> Secrets and variables -> Actions): `KEYSTORE_BASE64`,

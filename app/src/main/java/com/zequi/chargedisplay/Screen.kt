@@ -34,6 +34,7 @@ class Screen(private val activity: Activity) {
     val boltBox: View = activity.findViewById(R.id.boltBox)
     val footerBlock: View = activity.findViewById(R.id.footerBlock)
     val graph: GraphView = activity.findViewById(R.id.graph)
+    val gear: ImageView = activity.findViewById(R.id.gear)
 
     private val date: TextView = activity.findViewById(R.id.date)
     private val clockH: TextView = activity.findViewById(R.id.clockH)
@@ -51,6 +52,7 @@ class Screen(private val activity: Activity) {
     private val info: LinearLayout = activity.findViewById(R.id.info)
 
     private val values = mutableListOf<TextView>()   // 0 full in, 1 temp, 2 voltage, 3 current, 4 health, 5 cycles
+    private val labelViews = mutableListOf<TextView>()
 
     private val chargeAnimators = mutableListOf<Animator>()
     private val waitAnimators = mutableListOf<Animator>()
@@ -109,7 +111,26 @@ class Screen(private val activity: Activity) {
         values[5].text = cycles
     }
 
+    /** The first label is "Full in" at 100%, or "To 80%" etc. when the level to wait for is lower. */
+    fun setFullInLabel(text: String) {
+        labelViews[0].text = text
+    }
+
     fun healthShown(): CharSequence = values[4].text
+
+    // ----------------------------------------------------------------------
+    // The settings gear (top left, appears after a tap)
+    // ----------------------------------------------------------------------
+    fun showGear() {
+        gear.animate().cancel()
+        gear.visibility = View.VISIBLE
+        gear.animate().alpha(1f).setDuration(250L).start()
+    }
+
+    fun hideGear() {
+        gear.animate().cancel()
+        gear.animate().alpha(0f).setDuration(400L).withEndAction { gear.visibility = View.GONE }.start()
+    }
 
     fun pushGraph(amps: Float, tempC: Float) {
         graph.push(amps, tempC)
@@ -342,6 +363,7 @@ class Screen(private val activity: Activity) {
 
                 val label = TextView(activity)
                 label.text = labels[idx]
+                labelViews.add(label)
                 label.setTextColor(Colors.GRAY)
                 label.gravity = Gravity.CENTER_HORIZONTAL
                 label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)

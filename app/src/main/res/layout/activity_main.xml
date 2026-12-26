@@ -195,4 +195,18 @@
         android:layout_width="match_parent"
         android:layout_height="64dp"
         android:visibility="invisible" />
+
+    <!-- Appears for a few seconds after a single tap; opens the settings -->
+    <ImageView
+        android:id="@+id/gear"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="top|start"
+        android:layout_marginLeft="16dp"
+        android:layout_marginTop="24dp"
+        android:alpha="0"
+        android:contentDescription="Settings"
+        android:padding="14dp"
+        android:src="@drawable/ic_gear"
+        android:visibility="gone" />
 </FrameLayout>

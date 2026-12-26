@@ -34,7 +34,8 @@ class BatteryReader(private val context: Context) {
     private var healthReadAt = 0L
     private var standardHealthOk = Build.VERSION.SDK_INT >= 34
 
-    fun read(): Reading? {
+    /** @param targetPct the level the user wants to reach; the time estimate counts down to it */
+    fun read(targetPct: Int): Reading? {
         val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
 
@@ -72,7 +73,7 @@ class BatteryReader(private val context: Context) {
             isFull = isFull,
             health = healthText(bm, i),
             cycles = cyclesText(i),
-            minutesToFull = if (plugged && !isFull) minutesToFull(bm, pct) else -1
+            minutesToFull = if (plugged && !isFull) minutesToTarget(bm, pct, targetPct) else -1
         )
     }
 
@@ -115,19 +116,21 @@ class BatteryReader(private val context: Context) {
         return "—"
     }
 
-    // -- Time to full -----------------------------------------------------------
+    // -- Time to the chosen level ------------------------------------------------
 
-    private fun minutesToFull(bm: BatteryManager, pct: Int): Int {
+    private fun minutesToTarget(bm: BatteryManager, pct: Int, target: Int): Int {
+        if (pct >= target) return -1
         // Our own estimate first: from the remaining charge and the current
         val counter = try {
             bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
         } catch (_: Exception) {
             Int.MIN_VALUE
         }
-        val own = estimateMinutes(pct, counter, avgAmps)
+        val own = estimateMinutes(pct, target, counter, avgAmps)
         if (own > 0) return own
-        // The phone's own estimate, only when it is believable (HyperOS has been seen giving hundreds of hours)
-        if (Build.VERSION.SDK_INT >= 28) {
+        // The phone's own estimate (it is for 100%), only when it is believable
+        // (HyperOS has been seen giving hundreds of hours)
+        if (target >= 100 && Build.VERSION.SDK_INT >= 28) {
             val ms = try { bm.computeChargeTimeRemaining() } catch (_: Exception) { -1L }
             if (ms > 0) {
                 val minutes = (ms / 60000L).toInt()
@@ -137,13 +140,14 @@ class BatteryReader(private val context: Context) {
         return -1
     }
 
-    /** Rough time to full. Charging slows down near the end, so the last part is counted as slower. */
-    private fun estimateMinutes(pct: Int, counterUah: Int, amps: Float): Int {
-        if (pct <= 0 || pct >= 100 || counterUah <= 0 || amps < 0.2f) return -1
+    /** Rough time to reach `target`. Charging slows down above 80%, so that part is counted as slower. */
+    private fun estimateMinutes(pct: Int, target: Int, counterUah: Int, amps: Float): Int {
+        if (pct <= 0 || pct >= target || counterUah <= 0 || amps < 0.2f) return -1
         val fullUah = counterUah / (pct / 100f)
-        val at80 = fullUah * 0.8f
-        val fast = maxOf(0f, at80 - counterUah)
-        val slow = fullUah - maxOf(counterUah.toFloat(), at80)
+        val p = pct / 100f
+        val t = target / 100f
+        val fast = maxOf(0f, minOf(t, 0.8f) - p) * fullUah
+        val slow = maxOf(0f, t - maxOf(p, 0.8f)) * fullUah
         val ua = amps * 1_000_000f
         val slowCurrent = if (pct >= 80) ua * 0.7f else ua * 0.5f
         val minutes = ((fast / ua) + (slow / slowCurrent)) * 60f

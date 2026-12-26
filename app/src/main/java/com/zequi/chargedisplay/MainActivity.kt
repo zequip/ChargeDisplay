@@ -51,15 +51,15 @@ class MainActivity : Activity() {
 
     private var wasPlugged = false
     private var chargingShown = false     // true once the phone has been plugged in since the app opened
+    private var closing = false
     private var failed = false
-    private var lastReading: Reading? = null
 
     /** Listens for plug/unplug even while the screen is locked, so the app can close itself afterwards. */
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_POWER_CONNECTED -> wasPlugged = true
-                Intent.ACTION_POWER_DISCONNECTED -> if (wasPlugged) finishAndRemoveTask()
+                Intent.ACTION_POWER_DISCONNECTED -> if (wasPlugged) closeOnUnplug()
             }
         }
     }
@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private val relayout = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
         if (!failed && ((r - l) != (oldR - oldL) || (b - t) != (oldB - oldT))) placement.update()
     }
+
+    private val hideGear = Runnable { if (::screen.isInitialized) screen.hideGear() }
 
     // ----------------------------------------------------------------------
     // Start and stop
@@ -110,11 +112,11 @@ class MainActivity : Activity() {
             Locale.getDefault()
         )
 
-        // Long-press the green bar for the settings, the clock for the debug window
-        val openLimit = View.OnLongClickListener { Dialogs.showLimit(this, settings); true }
-        for (v in listOf<View>(screen.pctText, screen.wattText, screen.boltBox)) v.setOnLongClickListener(openLimit)
-        screen.clockBlock.setOnLongClickListener { Dialogs.showDebug(this, debugText()); true }
-
+        screen.gear.setOnClickListener {
+            handler.removeCallbacks(hideGear)
+            screen.hideGear()
+            openSettings()
+        }
         for (v in screen.layoutViews) v.addOnLayoutChangeListener(relayout)
 
         shizuku = ShizukuHelper(this)
@@ -124,12 +126,19 @@ class MainActivity : Activity() {
         filter.addAction(Intent.ACTION_POWER_CONNECTED)
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED)
         ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // First install, or an update that added a setting: show the settings once
+        if (settings.seenSettingsVersion < Config.SETTINGS_VERSION) openSettings()
+    }
+
+    private fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java))
     }
 
     override fun onResume() {
         super.onResume()
         if (failed) return
-        // After a double tap turned the screen off, keep it on again once it wakes (unless the "fully charged" sound already played)
+        // After a double tap turned the screen off, keep it on again once it wakes (unless the "you can unplug" notification already happened)
         if (chargingShown && !logic.screenReleased) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.post(tick)
         handler.postDelayed(pixelShift, 60_000L)
@@ -139,6 +148,7 @@ class MainActivity : Activity() {
         super.onPause()
         handler.removeCallbacks(tick)
         handler.removeCallbacks(pixelShift)
+        handler.removeCallbacks(hideGear)
     }
 
     override fun onDestroy() {
@@ -208,13 +218,13 @@ class MainActivity : Activity() {
         val now = Date()
         screen.setClock(dateFmt.format(now), hourFmt.format(now), minuteFmt.format(now))
 
-        val r = reader.read() ?: return
-        lastReading = r
+        val target = settings.notifyPercent
+        val r = reader.read(target) ?: return
         screen.setPercent(r.pct)
 
         // Unplugged after having been plugged: close and leave no trace
         if (!r.plugged && wasPlugged) {
-            finishAndRemoveTask()
+            closeOnUnplug()
             return
         }
         if (r.plugged) {
@@ -222,9 +232,11 @@ class MainActivity : Activity() {
             if (!chargingShown) showCharging()
         }
 
+        screen.setFullInLabel(if (target >= 100) "Full in" else "To $target%")
         val fullIn = when {
             !chargingShown -> "waiting"
             r.isFull -> "Full"
+            r.pct >= target -> "Done"
             r.minutesToFull > 0 -> "~" + BatteryReader.formatMinutes(r.minutesToFull)
             else -> "—"
         }
@@ -239,7 +251,9 @@ class MainActivity : Activity() {
         )
         if (chargingShown) screen.pushGraph(r.amps, r.tempC)
 
-        val d = logic.decide(r, chargingShown, settings.overheatC, SystemClock.elapsedRealtime())
+        val d = logic.decide(
+            r, chargingShown, settings.overheatC, target, settings.extraTenMinutes, SystemClock.elapsedRealtime()
+        )
         if (d.playFullSound) {
             sounds.play("battery_full", RingtoneManager.TYPE_NOTIFICATION, AudioAttributes.USAGE_NOTIFICATION)
         }
@@ -267,11 +281,28 @@ class MainActivity : Activity() {
         placement.slideGraphIn(200L)
     }
 
+    /** The charger was unplugged: close the app, and (if chosen) turn the screen off so the lock screen takes over. */
+    private fun closeOnUnplug() {
+        if (closing) return
+        closing = true
+        if (settings.lockOnUnplug && ShizukuHelper.isReady()) {
+            Thread { ShizukuHelper.runShell("input keyevent 223") }.start()
+        }
+        finishAndRemoveTask()
+    }
+
     // ----------------------------------------------------------------------
-    // Screen off: double tap
+    // Touch: a tap shows the settings gear, a double tap turns the screen off
     // ----------------------------------------------------------------------
     private val gestures by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                screen.showGear()
+                handler.removeCallbacks(hideGear)
+                handler.postDelayed(hideGear, Config.GEAR_VISIBLE_MS)
+                return true
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 doubleTapSleep()
                 return true
@@ -289,35 +320,7 @@ class MainActivity : Activity() {
         if (!ShizukuHelper.isReady()) {
             Toast.makeText(this, "Turning the screen off right away needs Shizuku", Toast.LENGTH_SHORT).show()
         }
-        turnScreenOff()
-    }
-
-    private fun turnScreenOff() {
-        // Stop keeping the screen awake; with Shizuku the screen is also put to sleep right away
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         Thread { ShizukuHelper.runShell("input keyevent 223") }.start()
-    }
-
-    // ----------------------------------------------------------------------
-    // Debug window
-    // ----------------------------------------------------------------------
-    private fun debugText(): String {
-        val sb = StringBuilder()
-        sb.append("Shizuku: ").append(ShizukuHelper.statusText()).append('\n')
-        sb.append("Mode: ").append(screen.mode).append('\n')
-        sb.append("Screen rotation: ").append(placement.rotation).append('\n')
-        sb.append("Overheating limit: ").append(settings.overheatC.roundToInt()).append(" °C\n")
-        lastReading?.let {
-            sb.append("Battery status code: ").append(it.status).append('\n')
-            sb.append("Plugged in: ").append(it.plugged).append('\n')
-            sb.append("Power: ").append(BatteryReader.formatWatts(it.signedWatts)).append('\n')
-            sb.append("Minutes to full: ").append(it.minutesToFull).append('\n')
-        }
-        sb.append("Low battery boost setting: ")
-            .append(SystemSettings.read(contentResolver, "pc_low_battery_fast_charge")).append('\n')
-        sb.append("Xiaomi health setting: ")
-            .append(SystemSettings.read(contentResolver, "pc_sec_user0_ui_soh")).append('\n')
-        sb.append("Health shown: ").append(screen.healthShown()).append('\n')
-        return sb.toString()
     }
 }

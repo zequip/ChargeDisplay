@@ -11,36 +11,47 @@ class Decision(
     val releaseScreen: Boolean   // stop keeping the screen awake; the phone's own screen timeout takes over
 )
 
-/** The rules: when it counts as overheating, top speed, fully charged, and when the sounds play. No Android code here. */
+/** The rules: when it counts as overheating, top speed, charging done, and when the sounds play. No Android code here. */
 class ChargeLogic {
-    private var fullSince = 0L
-    private var fullSoundPlayed = false
+    private var reachedSince = 0L
+    private var notified = false
     private var overheating = false
     private var overheatSoundPlayed = false
     private var topSpeed = false
 
-    /** True once the "fully charged" sound has played: from then on the phone's own screen timeout applies. */
-    val screenReleased: Boolean get() = fullSoundPlayed
+    /** True once the "you can unplug" notification has happened: from then on the phone's own screen timeout applies. */
+    val screenReleased: Boolean get() = notified
 
     /**
      * @param charging true once the phone has been plugged in since the app opened
+     * @param notifyPercent the level (80-100) where the "you can unplug" notification should happen
+     * @param extraCharge at 100% only: wait ten more minutes before the notification
      * @param nowMs a clock in milliseconds that only moves forward
      */
-    fun decide(r: Reading, charging: Boolean, overheatLimit: Float, nowMs: Long): Decision {
+    fun decide(
+        r: Reading,
+        charging: Boolean,
+        overheatLimit: Float,
+        notifyPercent: Int,
+        extraCharge: Boolean,
+        nowMs: Long
+    ): Decision {
         var playFull = false
         var playHeat = false
         var release = false
 
-        // Sound once, 10 minutes after fully charged. After it, the screen may go off at the phone's own timeout.
-        if (r.isFull) {
-            if (fullSince == 0L) fullSince = nowMs
-            if (!fullSoundPlayed && nowMs - fullSince >= Config.FULL_SOUND_DELAY_MS) {
-                fullSoundPlayed = true
+        // The chosen level was reached (at 100% that means the phone says "full")
+        val reached = r.plugged && (if (notifyPercent >= 100) r.isFull else r.pct >= notifyPercent)
+        if (reached) {
+            if (reachedSince == 0L) reachedSince = nowMs
+            val wait = if (notifyPercent >= 100 && extraCharge) Config.EXTRA_CHARGE_MS else 0L
+            if (!notified && nowMs - reachedSince >= wait) {
+                notified = true
                 playFull = true
                 release = true
             }
         } else {
-            fullSince = 0L
+            reachedSince = 0L
         }
 
         // Overheating alarm at the limit you chose, with a margin so it doesn't flicker
@@ -65,7 +76,7 @@ class ChargeLogic {
             topSpeed = false
         }
 
-        val done = fullSoundPlayed && r.isFull
+        val done = notified && reached
         val mode = when {
             !charging -> Mode.WAITING
             overheating -> Mode.HEAT
