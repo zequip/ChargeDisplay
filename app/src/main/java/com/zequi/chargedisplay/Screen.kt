@@ -78,6 +78,7 @@ class Screen(private val activity: Activity) {
 
     init {
         setupClock()
+        setupGear()
         // The footer keeps the phone's upright width, whichever way the phone is held
         footerBlock.layoutParams.width = shortSide
         buildInfoGrid()
@@ -119,7 +120,7 @@ class Screen(private val activity: Activity) {
     fun healthShown(): CharSequence = values[4].text
 
     // ----------------------------------------------------------------------
-    // The settings gear (top left, appears after a tap)
+    // The settings gear (top right, appears after a tap)
     // ----------------------------------------------------------------------
     fun showGear() {
         gear.animate().cancel()
@@ -332,6 +333,19 @@ class Screen(private val activity: Activity) {
     // ----------------------------------------------------------------------
     // Building parts
     // ----------------------------------------------------------------------
+
+    /** The padding makes the gear easier to tap without changing where it is drawn. */
+    private fun setupGear() {
+        val pad = activity.dp(14)
+        val w = shortSide.toFloat()
+        val lp = gear.layoutParams as ViewGroup.MarginLayoutParams
+        lp.width = (w * GearSpot.WIDTH).roundToInt() + 2 * pad
+        lp.height = (w * GearSpot.HEIGHT).roundToInt() + 2 * pad
+        lp.rightMargin = (w * GearSpot.RIGHT).roundToInt() - pad
+        lp.topMargin = (w * GearSpot.TOP).roundToInt() - pad
+        gear.setPadding(pad, pad, pad, pad)
+        gear.layoutParams = lp
+    }
 
     /** Both clock rows use their natural height (nothing gets cut off); the second row is pulled up. */
     private fun setupClock() {

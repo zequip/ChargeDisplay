@@ -46,6 +46,7 @@ class SettingsActivity : Activity() {
         header.addView(text("Settings", 28f, Color.WHITE))
         col.addView(header)
 
+        addDisplay(col)
         addOverheat(col)
         addNotify(col)
         addPhoneOptions(col)
@@ -60,6 +61,15 @@ class SettingsActivity : Activity() {
     // ----------------------------------------------------------------------
     // Sections
     // ----------------------------------------------------------------------
+    private fun addDisplay(col: LinearLayout) {
+        section(col, "Display")
+        val dim = checkbox("Open at lowest brightness")
+        dim.isChecked = settings.lowestBrightness
+        dim.setOnCheckedChangeListener { _, checked -> settings.lowestBrightness = checked }
+        col.addView(dim)
+        col.addView(text("When unticked, the app follows your phone's brightness setting.", 13f, Colors.GRAY))
+    }
+
     private fun addOverheat(col: LinearLayout) {
         section(col, "Overheating limit")
         col.addView(text("Warn me when the device reaches this temperature", 14f, 0xFFA9A9A9.toInt()))

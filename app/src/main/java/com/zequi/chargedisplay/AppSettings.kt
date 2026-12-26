@@ -36,6 +36,13 @@ class AppSettings(context: Context) {
             prefs.edit().putBoolean("lock_on_unplug", value).apply()
         }
 
+    /** Dim the screen as far as possible while the app is open. Off: follow the phone's brightness. */
+    var lowestBrightness: Boolean
+        get() = prefs.getBoolean("lowest_brightness", false)
+        set(value) {
+            prefs.edit().putBoolean("lowest_brightness", value).apply()
+        }
+
     /** The newest settings version the user has seen (see Config.SETTINGS_VERSION). */
     var seenSettingsVersion: Int
         get() = prefs.getInt("seen_settings_version", 0)

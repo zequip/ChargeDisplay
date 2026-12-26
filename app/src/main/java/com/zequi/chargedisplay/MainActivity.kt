@@ -86,7 +86,6 @@ class MainActivity : Activity() {
     private fun setup() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val lp = window.attributes
-        lp.screenBrightness = Config.DIM_BRIGHTNESS
         // Turning the phone switches instantly; the elements then spin upright by themselves
         lp.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
         if (Build.VERSION.SDK_INT >= 28) {
@@ -138,10 +137,18 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (failed) return
+        applyBrightness()   // here so a change in the settings applies on the way back
         // After a double tap turned the screen off, keep it on again once it wakes (unless the "you can unplug" notification already happened)
         if (chargingShown && !logic.screenReleased) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.post(tick)
         handler.postDelayed(pixelShift, 60_000L)
+    }
+
+    private fun applyBrightness() {
+        val lp = window.attributes
+        lp.screenBrightness = if (settings.lowestBrightness) Config.DIM_BRIGHTNESS
+        else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
     }
 
     override fun onPause() {
