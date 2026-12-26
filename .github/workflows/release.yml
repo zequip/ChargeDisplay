@@ -1,3 +1,5 @@
+name: Release
+
 # Run it by hand: Actions tab -> Release -> Run workflow -> type a version (for example 0.1.0-beta).
 # It builds the signed app, and publishes it on the Releases page as a plain .apk file.
 on:
@@ -92,7 +94,7 @@ jobs:
             echo
             echo "Optional: install Shizuku to unlock the double-tap screen off and the low battery boost box."
             echo
-            echo "Something wrong? Please open an issue and include the text from the debug window (long-press the clock)."
+            echo "Something wrong? Please open an issue and include the text from the debug window (Settings -> Show debug info)."
           } > notes.md
           gh release create "v$VERSION" "BatteryPeep-v$VERSION.apk" \
             --title "BatteryPeep $VERSION" --notes-file notes.md --target "$GITHUB_SHA" $FLAG
