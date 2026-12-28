@@ -27,13 +27,12 @@ The settings open by themselves the first time, and again when an update adds a 
 - **Charging done** (80-100%): at this level the sound plays and the screen says you can unplug.
   "Full in" counts down to it. At 100% you can also choose to charge ten more minutes first.
   If your phone stops charging at 80% (battery protection), choose 80%.
-- **Low battery boost** (Shizuku): switches the phone's own low battery boost setting.
 - **Lock the phone when unplugged** (Shizuku): turns the screen off when you unplug.
 - **Show debug info**: technical details. Please include them when you report a problem.
 
 ## What you may need to allow
 - **Show on lock screen** (HyperOS: App info -> Other permissions). Lets the app stay visible when the phone is locked.
-- **Shizuku** (optional): https://shizuku.rikka.app. Only used to turn the screen off right away and to change the low battery boost setting.
+- **Shizuku** (optional): https://shizuku.rikka.app. Only used to turn the screen off right away and to lock the phone on unplug.
 
 ## Privacy
 BatteryPeep has no internet access and collects nothing. It only reads your battery's state and

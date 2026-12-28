@@ -53,8 +53,6 @@ object DebugInfo {
         sb.append("Notify at: ").append(settings.notifyPercent).append("%, ten more minutes: ")
             .append(settings.extraTenMinutes).append('\n')
         sb.append("Lock on unplug: ").append(settings.lockOnUnplug).append('\n')
-        sb.append("Low battery boost setting: ")
-            .append(SystemSettings.read(context.contentResolver, "pc_low_battery_fast_charge")).append('\n')
         sb.append("Xiaomi health setting: ")
             .append(SystemSettings.read(context.contentResolver, "pc_sec_user0_ui_soh")).append('\n')
         return sb.toString()

@@ -194,6 +194,7 @@
         android:id="@+id/graph"
         android:layout_width="match_parent"
         android:layout_height="64dp"
+        android:layout_gravity="bottom"
         android:visibility="invisible" />
 
     <!-- Appears for a few seconds after a single tap; opens the settings -->

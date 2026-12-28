@@ -3,6 +3,7 @@ package com.zequi.chargedisplay
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
@@ -14,17 +15,17 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import kotlin.math.roundToInt
 
 /** The settings page. Every change is saved right away. */
 class SettingsActivity : Activity() {
 
     private lateinit var settings: AppSettings
-    private var applying = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Usable while the phone is locked, like the charging screen
+        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(true)
         settings = AppSettings(this)
         // Opening this page counts as having seen the newest settings
         settings.seenSettingsVersion = Config.SETTINGS_VERSION
@@ -68,6 +69,11 @@ class SettingsActivity : Activity() {
         dim.setOnCheckedChangeListener { _, checked -> settings.lowestBrightness = checked }
         col.addView(dim)
         col.addView(text("When unticked, the app follows your phone's brightness setting.", 13f, Colors.GRAY))
+
+        val graph = checkbox("Show graph at the bottom")
+        graph.isChecked = settings.showGraph
+        graph.setOnCheckedChangeListener { _, checked -> settings.showGraph = checked }
+        col.addView(graph)
     }
 
     private fun addOverheat(col: LinearLayout) {
@@ -119,32 +125,11 @@ class SettingsActivity : Activity() {
     }
 
     private fun addPhoneOptions(col: LinearLayout) {
-        section(col, "Shizuku options")
+        section(col, "Shizuku option")
         val ready = ShizukuHelper.isReady()
         if (!ready) {
-            col.addView(text("Shizuku is not running or not allowed, so these two are switched off.", 14f, 0xFFA9A9A9.toInt()))
+            col.addView(text("Shizuku is not running or not allowed, so this is switched off.", 14f, 0xFFA9A9A9.toInt()))
         }
-
-        val boost = checkbox("Enable low battery boost")
-        boost.isChecked = SystemSettings.read(contentResolver, BOOST_KEY) == "1"
-        boost.isEnabled = ready
-        boost.setOnCheckedChangeListener { _, checked ->
-            if (applying) return@setOnCheckedChangeListener
-            val v = if (checked) 1 else 0
-            Thread {
-                ShizukuHelper.runShell("settings put secure $BOOST_KEY $v")
-                val ok = SystemSettings.read(contentResolver, BOOST_KEY) == "$v"
-                runOnUiThread {
-                    if (!ok) {
-                        Toast.makeText(this, "Couldn't change the low battery boost", Toast.LENGTH_SHORT).show()
-                        applying = true
-                        boost.isChecked = !checked
-                        applying = false
-                    }
-                }
-            }.start()
-        }
-        col.addView(boost)
 
         val lock = checkbox("Lock the phone when unplugged")
         lock.isChecked = settings.lockOnUnplug
@@ -232,7 +217,4 @@ class SettingsActivity : Activity() {
         override fun onStopTrackingTouch(s: SeekBar?) {}
     }
 
-    private companion object {
-        const val BOOST_KEY = "pc_low_battery_fast_charge"
-    }
 }

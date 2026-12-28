@@ -5,7 +5,6 @@ import android.view.Surface
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import kotlin.math.roundToInt
 
 /** A center point (in pixels, window coordinates) and a scale. */
 private class P(val x: Float, val y: Float, val s: Float = 1f)
@@ -16,10 +15,7 @@ private class Lay(
     val bolt: P,
     val pct: P,
     val watt: P,
-    val foot: P,
-    val graphCx: Float,
-    val graphCy: Float,
-    val graphW: Float
+    val foot: P
 )
 
 /**
@@ -92,10 +88,7 @@ class Placement(private val activity: Activity, private val screen: Screen) {
             bolt = P(b.first, b.second),
             pct = P(p.first, p.second),
             watt = P(w.first, w.second),
-            foot = P(f.first, f.second),
-            graphCx = winW / 2f,
-            graphCy = winH - graphHeight / 2f,
-            graphW = winW
+            foot = P(f.first, f.second)
         )
     }
 
@@ -124,16 +117,16 @@ class Placement(private val activity: Activity, private val screen: Screen) {
         val rot = currentRotation()
         val l = computeLayout(rot)
         applyLayout(l)
+        screen.placeGear(rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)
         if (rot != rotation) {
             val old = rotation
             rotation = rot
-            fitGraph(l, if (screen.graph.visibility == View.VISIBLE) graphHeight * 1.6f else 0f)
-            if (old != -1) spinUpright(old, rot, l)
+            if (old != -1) spinUpright(old, rot)
         }
     }
 
     /** After turning the phone, each element first looks turned with the phone, then spins upright in place. */
-    private fun spinUpright(oldRot: Int, newRot: Int, l: Lay) {
+    private fun spinUpright(oldRot: Int, newRot: Int) {
         var d = ((oldRot - newRot) * 90) % 360
         if (d > 180) d -= 360
         if (d <= -180) d += 360
@@ -145,46 +138,19 @@ class Placement(private val activity: Activity, private val screen: Screen) {
                 .setInterpolator(AccelerateDecelerateInterpolator())
                 .start()
         }
-        if (screen.graph.visibility == View.VISIBLE) {
-            val (tx, ty) = graphTarget(l)
-            screen.graph.animate()
-                .translationX(tx).translationY(ty)
-                .setStartDelay(120L)
-                .setDuration(250L)
-                .setInterpolator(DecelerateInterpolator(2f))
-                .start()
-        }
-    }
-
-    private fun graphTarget(l: Lay): Pair<Float, Float> =
-        Pair(l.graphCx - l.graphW / 2f, l.graphCy - graphHeight / 2f)
-
-    /** Puts the graph along the bottom edge, pushed out of the screen by `hiddenBy` pixels. */
-    private fun fitGraph(l: Lay, hiddenBy: Float) {
-        val graph = screen.graph
-        val lp = graph.layoutParams
-        if (lp.width != l.graphW.roundToInt()) {
-            lp.width = l.graphW.roundToInt()
-            graph.layoutParams = lp
-        }
-        val (tx, ty) = graphTarget(l)
-        graph.animate().cancel()
-        graph.translationX = tx
-        graph.translationY = ty + hiddenBy
+        if (screen.graph.visibility == View.VISIBLE) slideGraphIn(120L, 250L)
     }
 
     /** The graph appears by sliding in from the bottom edge. */
-    fun slideGraphIn(delay: Long) {
+    fun slideGraphIn(delay: Long, duration: Long = 500L) {
         val graph = screen.graph
-        val l = computeLayout(currentRotation())
-        fitGraph(l, graphHeight * 1.6f)
-        graph.alpha = 1f
+        graph.animate().cancel()
+        graph.translationY = graphHeight * 1.6f
         graph.visibility = View.VISIBLE
-        val (tx, ty) = graphTarget(l)
         graph.animate()
-            .translationX(tx).translationY(ty)
+            .translationY(0f)
             .setStartDelay(delay)
-            .setDuration(500L)
+            .setDuration(duration)
             .setInterpolator(DecelerateInterpolator(2f))
             .start()
     }

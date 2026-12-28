@@ -342,8 +342,17 @@ class Screen(private val activity: Activity) {
         lp.width = (w * GearSpot.WIDTH).roundToInt() + 2 * pad
         lp.height = (w * GearSpot.HEIGHT).roundToInt() + 2 * pad
         lp.rightMargin = (w * GearSpot.RIGHT).roundToInt() - pad
-        lp.topMargin = (w * GearSpot.TOP).roundToInt() - pad
         gear.setPadding(pad, pad, pad, pad)
+        gear.layoutParams = lp
+        placeGear(false)
+    }
+
+    /** Sideways, the gear is as far from the top as it is from the side. */
+    fun placeGear(landscape: Boolean) {
+        val top = (shortSide * if (landscape) GearSpot.RIGHT else GearSpot.TOP).roundToInt() - activity.dp(14)
+        val lp = gear.layoutParams as ViewGroup.MarginLayoutParams
+        if (lp.topMargin == top) return
+        lp.topMargin = top
         gear.layoutParams = lp
     }
 

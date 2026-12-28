@@ -138,6 +138,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (failed) return
         applyBrightness()   // here so a change in the settings applies on the way back
+        applyGraph()
         // After a double tap turned the screen off, keep it on again once it wakes (unless the "you can unplug" notification already happened)
         if (chargingShown && !logic.screenReleased) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.post(tick)
@@ -149,6 +150,16 @@ class MainActivity : Activity() {
         lp.screenBrightness = if (settings.lowestBrightness) Config.DIM_BRIGHTNESS
         else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
+    }
+
+    private fun applyGraph() {
+        if (!chargingShown) return
+        if (!settings.showGraph) {
+            screen.graph.animate().cancel()
+            screen.graph.visibility = View.INVISIBLE
+        } else if (screen.graph.visibility != View.VISIBLE) {
+            placement.slideGraphIn(0L)
+        }
     }
 
     override fun onPause() {
@@ -285,7 +296,7 @@ class MainActivity : Activity() {
         // From now on the screen stays on; while unplugged it follows the normal screen timeout
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         screen.startCharging()
-        placement.slideGraphIn(200L)
+        if (settings.showGraph) placement.slideGraphIn(200L)
     }
 
     /** The charger was unplugged: close the app, and (if chosen) turn the screen off so the lock screen takes over. */

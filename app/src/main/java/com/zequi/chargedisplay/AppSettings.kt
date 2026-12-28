@@ -43,6 +43,13 @@ class AppSettings(context: Context) {
             prefs.edit().putBoolean("lowest_brightness", value).apply()
         }
 
+    /** The live graph along the bottom edge. */
+    var showGraph: Boolean
+        get() = prefs.getBoolean("show_graph", true)
+        set(value) {
+            prefs.edit().putBoolean("show_graph", value).apply()
+        }
+
     /** The newest settings version the user has seen (see Config.SETTINGS_VERSION). */
     var seenSettingsVersion: Int
         get() = prefs.getInt("seen_settings_version", 0)

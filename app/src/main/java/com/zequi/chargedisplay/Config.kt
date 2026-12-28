@@ -17,7 +17,7 @@ object Config {
     const val TOP_SPEED_OFF_W = 32f                            // and back to normal below this
 
     /** Raise this number whenever an update adds a new setting: the settings page then opens by itself once. */
-    const val SETTINGS_VERSION = 2
+    const val SETTINGS_VERSION = 3
 }
 
 /** Gear size and position, as fractions of the phone's upright width. */
