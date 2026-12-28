@@ -28,6 +28,7 @@ The settings open by themselves the first time, and again when an update adds a 
   "Full in" counts down to it. At 100% you can also choose to charge ten more minutes first.
   If your phone stops charging at 80% (battery protection), choose 80%.
 - **Lock the phone when unplugged** (Shizuku): turns the screen off when you unplug.
+  Once ticked, it can't be unticked while the phone is locked.
 - **Show debug info**: technical details. Please include them when you report a problem.
 
 ## What you may need to allow
@@ -45,7 +46,7 @@ from the debug window (Settings -> Show debug info).
 ## License
 MIT, see the `LICENSE` file: you may use, copy, change and share this app and its code, as long as you keep
 the copyright notice. It comes with no warranty. BatteryPeep uses the Shizuku API library (Apache License 2.0).
-The alarm sound in the `sounds` folder was made for this project.
+The sounds in the `sounds` folder were made for this project.
 
 ## For developers
 Building: every commit builds a test app by itself (Actions tab -> Build APK -> Artifacts).

@@ -1,6 +1,7 @@
 package com.zequi.chargedisplay
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
@@ -21,6 +22,7 @@ import kotlin.math.roundToInt
 class SettingsActivity : Activity() {
 
     private lateinit var settings: AppSettings
+    private var lockBox: CheckBox? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,8 +135,12 @@ class SettingsActivity : Activity() {
 
         val lock = checkbox("Lock the phone when unplugged")
         lock.isChecked = settings.lockOnUnplug
-        lock.isEnabled = ready
-        lock.setOnCheckedChangeListener { _, checked -> settings.lockOnUnplug = checked }
+        lock.setOnCheckedChangeListener { _, checked ->
+            // Checked again here in case the phone was locked while this page was open
+            if (protectLockOption()) lock.isChecked = true
+            else settings.lockOnUnplug = checked
+        }
+        lockBox = lock
         col.addView(lock)
         col.addView(
             text(
@@ -142,6 +148,27 @@ class SettingsActivity : Activity() {
                 13f, Colors.GRAY
             )
         )
+    }
+
+    /** Over the lock screen, "Lock the phone when unplugged" can't be switched off by whoever holds the phone. */
+    private fun protectLockOption(): Boolean =
+        settings.lockOnUnplug && getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun refreshLockOption() {
+        val box = lockBox ?: return
+        box.isEnabled = ShizukuHelper.isReady() && !protectLockOption()
+        box.alpha = if (box.isEnabled) 1f else 0.4f
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshLockOption()
+    }
+
+    // Also covers unlocking the phone while this page stays open
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshLockOption()
     }
 
     private fun addFooter(col: LinearLayout) {
