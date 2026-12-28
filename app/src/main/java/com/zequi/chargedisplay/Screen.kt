@@ -35,6 +35,17 @@ class Screen(private val activity: Activity) {
     val footerBlock: View = activity.findViewById(R.id.footerBlock)
     val graph: GraphView = activity.findViewById(R.id.graph)
     val gear: ImageView = activity.findViewById(R.id.gear)
+    val far: FarView = activity.findViewById(R.id.far)
+    private val normalLayer: View = activity.findViewById(R.id.normalLayer)
+    private var farMode = false
+
+    /** A sideways swipe switches between the normal and the "far away" mode. */
+    fun toggleFar() {
+        farMode = !farMode
+        normalLayer.visibility = if (farMode) View.INVISIBLE else View.VISIBLE
+        far.visibility = if (farMode) View.VISIBLE else View.GONE
+        fadeIn(if (farMode) far else normalLayer)
+    }
 
     private val date: TextView = activity.findViewById(R.id.date)
     private val clockH: TextView = activity.findViewById(R.id.clockH)

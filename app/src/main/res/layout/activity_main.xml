@@ -12,6 +12,13 @@
         android:layout_height="match_parent"
         android:clipChildren="false">
 
+        <!-- Normal mode: everything that "far away" mode replaces -->
+        <FrameLayout
+            android:id="@+id/normalLayer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipChildren="false">
+
         <!-- Section 1: date and clock -->
         <LinearLayout
             android:id="@+id/clockBlock"
@@ -188,6 +195,13 @@
                     android:textSize="20sp" />
             </LinearLayout>
         </FrameLayout>
+        </FrameLayout>
+
+        <com.zequi.chargedisplay.FarView
+            android:id="@+id/far"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
     </FrameLayout>
 
     <com.zequi.chargedisplay.GraphView

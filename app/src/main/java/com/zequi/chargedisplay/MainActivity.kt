@@ -27,6 +27,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -139,6 +140,7 @@ class MainActivity : Activity() {
         if (failed) return
         applyBrightness()   // here so a change in the settings applies on the way back
         applyGraph()
+        screen.far.showGraph = settings.showGraph
         // After a double tap turned the screen off, keep it on again once it wakes (unless the "you can unplug" notification already happened)
         if (chargingShown && !logic.screenReleased) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         handler.post(tick)
@@ -281,6 +283,7 @@ class MainActivity : Activity() {
         if (d.releaseScreen) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         if (screen.applyMode(d.mode)) placement.update()
+        screen.far.show(r.pct, fullIn, d.mode)
         screen.setWatts(
             when (d.mode) {
                 Mode.DONE -> "Full"
@@ -318,6 +321,15 @@ class MainActivity : Activity() {
                 screen.showGear()
                 handler.removeCallbacks(hideGear)
                 handler.postDelayed(hideGear, Config.GEAR_VISIBLE_MS)
+                return true
+            }
+
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (abs(dx) < dp(80) || abs(dx) < 1.5f * abs(dy)) return false
+                screen.toggleFar()
                 return true
             }
 
