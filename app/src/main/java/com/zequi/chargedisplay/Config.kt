@@ -7,6 +7,7 @@ object Config {
     const val PIXEL_SHIFT_DP = 10                              // AMOLED burn-in protection, shifts the layout every minute
     const val CLOCK_SIZE_RATIO = 0.42f                         // clock text size as a fraction of screen width
     const val CLOCK_LINE = 0.92f                               // distance between the two clock rows, as a fraction of the text size
+    const val SLIDE_MS = 300L                                  // how long the slide between the two modes takes
     const val SPIN_MS = 350L                                   // how long the elements take to spin upright after turning the phone
     const val GEAR_VISIBLE_MS = 2000L                          // how long the settings gear stays after a tap
 
@@ -33,6 +34,7 @@ object Colors {
     const val RED = 0xFFE24B4A.toInt()
     const val YELLOW = 0xFFF2C14E.toInt()
     const val EMPTY = 0xFFBDBDBD.toInt()   // unfilled part of the big percentage
+    const val WHITE = 0xFFFFFFFF.toInt()
     const val LIGHT = 0xFFD0D0D0.toInt()
     const val SOFT = 0xFFD6D6D6.toInt()
     const val GRAY = 0xFF777777.toInt()

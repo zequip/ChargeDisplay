@@ -172,7 +172,7 @@ class FarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
 
     private fun drawOther(canvas: Canvas, r: RectF) {
         when (mode) {
-            Mode.DONE -> drawLines(canvas, r, listOf("Unplug", "your", "device"), Colors.GREEN)
+            Mode.DONE -> drawLines(canvas, r, listOf("Unplug", "your", "device"), Colors.WHITE)
             Mode.HEAT -> {
                 // Slow pulse, one per wave period
                 val alpha = (170 + 85 * abs(sin(PI * time))).toInt()

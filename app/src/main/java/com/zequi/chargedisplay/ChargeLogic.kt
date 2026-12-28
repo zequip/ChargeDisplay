@@ -22,6 +22,12 @@ class ChargeLogic {
     /** True once the "you can unplug" notification has happened: from then on the phone's own screen timeout applies. */
     val screenReleased: Boolean get() = notified
 
+    /** Time left of the extra ten minutes, or 0 when no countdown is running. */
+    fun extraLeftMs(notifyPercent: Int, extraCharge: Boolean, nowMs: Long): Long {
+        if (notified || reachedSince == 0L || notifyPercent < 100 || !extraCharge) return 0L
+        return (Config.EXTRA_CHARGE_MS - (nowMs - reachedSince)).coerceAtLeast(0L)
+    }
+
     /**
      * @param charging true once the phone has been plugged in since the app opened
      * @param notifyPercent the level (80-100) where the "you can unplug" notification should happen

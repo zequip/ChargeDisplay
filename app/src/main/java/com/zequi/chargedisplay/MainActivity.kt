@@ -252,9 +252,15 @@ class MainActivity : Activity() {
             if (!chargingShown) showCharging()
         }
 
+        val nowMs = SystemClock.elapsedRealtime()
+        val d = logic.decide(
+            r, chargingShown, settings.overheatC, target, settings.extraTenMinutes, nowMs
+        )
         screen.setFullInLabel(if (target >= 100) "Full in" else "To $target%")
+        val extraLeft = logic.extraLeftMs(target, settings.extraTenMinutes, nowMs)
         val fullIn = when {
             !chargingShown -> "waiting"
+            extraLeft > 0 -> ((extraLeft + 999) / 1000).let { String.format(Locale.US, "%d:%02d", it / 60, it % 60) }
             r.isFull -> "Full"
             r.pct >= target -> "Done"
             r.minutesToFull > 0 -> "~" + BatteryReader.formatMinutes(r.minutesToFull)
@@ -271,9 +277,6 @@ class MainActivity : Activity() {
         )
         if (chargingShown) screen.pushGraph(r.amps, r.tempC)
 
-        val d = logic.decide(
-            r, chargingShown, settings.overheatC, target, settings.extraTenMinutes, SystemClock.elapsedRealtime()
-        )
         if (d.playFullSound) {
             sounds.play("battery_full", RingtoneManager.TYPE_NOTIFICATION, AudioAttributes.USAGE_NOTIFICATION)
         }
@@ -329,7 +332,7 @@ class MainActivity : Activity() {
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
                 if (abs(dx) < dp(80) || abs(dx) < 1.5f * abs(dy)) return false
-                screen.toggleFar()
+                screen.toggleFar(if (dx > 0) 1f else -1f)
                 return true
             }
 

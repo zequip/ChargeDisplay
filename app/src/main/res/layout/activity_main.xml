@@ -161,7 +161,7 @@
                 android:paddingLeft="28dp"
                 android:paddingRight="28dp"
                 android:text="You can now unplug your device"
-                android:textColor="#D0D0D0"
+                android:textColor="#FFFFFF"
                 android:textSize="28sp"
                 android:visibility="gone" />
 

@@ -39,12 +39,21 @@ class Screen(private val activity: Activity) {
     private val normalLayer: View = activity.findViewById(R.id.normalLayer)
     private var farMode = false
 
-    /** A sideways swipe switches between the normal and the "far away" mode. */
-    fun toggleFar() {
+    /** A sideways swipe switches modes: the old one slides out as the new one slides in. [direction]: 1 = right, -1 = left. */
+    fun toggleFar(direction: Float) {
         farMode = !farMode
-        normalLayer.visibility = if (farMode) View.INVISIBLE else View.VISIBLE
-        far.visibility = if (farMode) View.VISIBLE else View.GONE
-        fadeIn(if (farMode) far else normalLayer)
+        val incoming: View = if (farMode) far else normalLayer
+        val outgoing: View = if (farMode) normalLayer else far
+        val width = shiftLayer.width.toFloat()
+        incoming.animate().cancel()
+        outgoing.animate().cancel()
+        // A second swipe during a slide carries on from where the views are
+        if (incoming.visibility != View.VISIBLE) incoming.translationX = -direction * width
+        incoming.visibility = View.VISIBLE
+        incoming.animate().translationX(0f).setDuration(Config.SLIDE_MS).start()
+        outgoing.animate().translationX(direction * width).setDuration(Config.SLIDE_MS)
+            .withEndAction { outgoing.visibility = View.INVISIBLE }
+            .start()
     }
 
     private val date: TextView = activity.findViewById(R.id.date)
