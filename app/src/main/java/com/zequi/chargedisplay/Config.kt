@@ -33,7 +33,6 @@ object Colors {
     const val GREEN = 0xFF97C459.toInt()
     const val RED = 0xFFE24B4A.toInt()
     const val YELLOW = 0xFFF2C14E.toInt()
-    const val EMPTY = 0xFFBDBDBD.toInt()   // unfilled part of the big percentage
     const val WHITE = 0xFFFFFFFF.toInt()
     const val LIGHT = 0xFFD0D0D0.toInt()
     const val SOFT = 0xFFD6D6D6.toInt()

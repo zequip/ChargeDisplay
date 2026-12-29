@@ -3,11 +3,12 @@ package com.zequi.chargedisplay
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.Surface
 import android.view.View
@@ -20,8 +21,8 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * The "far away" mode: a huge battery percentage in the half next to the camera (it fills with green
- * from the bottom up) and the time left, or a warning, in the other half. The graph stays separate.
+ * The "far away" mode: a big battery with the percentage inside, in the half next to the camera (it
+ * fills from the left, red to green) and the time left, or a warning, in the other half. The graph stays separate.
  */
 class FarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
@@ -40,8 +41,10 @@ class FarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
     }
-    private val bounds = Rect()
+    private val digits = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     private val wave = Path()
+    private val clip = Path()
+    private val minutesOnly = Regex("\\d+m")
 
     private val waveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 3000L
@@ -108,7 +111,7 @@ class FarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
         val pad = context.dp(16).toFloat()
         number.inset(pad, pad)
         other.inset(pad, pad)
-        section(canvas, number) { drawPercent(canvas, number) }
+        section(canvas, number) { drawBattery(canvas, number) }
         section(canvas, other) { drawOther(canvas, other) }
     }
 
@@ -119,75 +122,105 @@ class FarView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
         canvas.restoreToCount(save)
     }
 
-    private fun drawPercent(canvas: Canvas, r: RectF) {
-        val text = "$pct%"
-        paint.textSize = 500f
-        paint.getTextBounds(text, 0, text.length, bounds)
-        // As big as possible; the digits may be stretched a little to use the space
-        val fitX = r.width() / bounds.width()
-        val fitY = r.height() / bounds.height()
-        val sx = min(fitX, fitY * 1.15f)
-        val sy = min(fitY, fitX * 1.35f)
-
-        val height = bounds.height() * sy
-        val top = r.centerY() - height / 2f
-        val bottom = top + height
-
-        fun number(color: Int) {
-            val save = canvas.save()
-            canvas.translate(r.centerX(), r.centerY())
-            canvas.scale(sx, sy)
-            paint.color = color
-            canvas.drawText(text, -bounds.exactCenterX(), -bounds.exactCenterY(), paint)
-            canvas.restoreToCount(save)
-        }
-
-        if (pct >= 100) {
-            number(Colors.GREEN)
-            return
-        }
-        number(Colors.EMPTY)
-        if (pct <= 0) return
-
-        // Everything under a gently moving wave is drawn again in green
-        val level = bottom - height * pct / 100f
-        val amp = context.dp(4).toFloat()
-        val length = context.dp(90).toFloat()
-        val step = context.dp(4).toFloat()
-        wave.reset()
-        wave.moveTo(r.left, bottom + amp * 2f)
-        var x = r.left
-        while (x < r.right + step) {
-            val angle = 2.0 * PI * (x / length - time)
-            wave.lineTo(x, level + amp * sin(angle).toFloat())
-            x += step
-        }
-        wave.lineTo(x, bottom + amp * 2f)
-        wave.close()
+    /** A battery lying on its side, filled from the left, with the percentage inside. */
+    private fun drawBattery(canvas: Canvas, r: RectF) {
+        // Everything below is drawn on a 560 x 236 grid, scaled to fit the half
+        val scale = min(r.width() * 0.92f / 560f, r.height() / 236f)
         val save = canvas.save()
-        canvas.clipPath(wave)
-        number(Colors.GREEN)
+        canvas.translate(r.centerX() - 280f * scale, r.centerY() - 118f * scale)
+        canvas.scale(scale, scale)
+
+        val level = pct.coerceIn(0, 100)
+        val inside = RectF(8f, 8f, 512f, 228f)
+        val edge = inside.left + inside.width() * level / 100f
+        val hue = level * 1.2f    // red when empty, green when full
+        val front = Color.HSVToColor(floatArrayOf(hue, 1f, 0.72f))
+        val back = Color.HSVToColor(floatArrayOf(hue, 1f, 0.44f))
+
+        clip.reset()
+        clip.addRoundRect(inside, 34f, 34f, Path.Direction.CW)
+        val clipped = canvas.save()
+        canvas.clipPath(clip)
+        paint.style = Paint.Style.FILL
+        // The liquid only moves while plugged in; unplugged it has a flat edge
+        if (level >= 100 || level <= 0 || mode == Mode.WAITING) {
+            paint.color = front
+            canvas.drawRect(inside.left, inside.top, edge, inside.bottom, paint)
+        } else {
+            val now = SystemClock.uptimeMillis()
+            val slosh = 9f * sin(PI * (now % 3600L) / 1800.0).toFloat()
+            drawWave(canvas, edge + slosh, 9f, (now % 2400L) / -2400f, back)
+            drawWave(canvas, edge + slosh, 15f, (now % 1600L) / 1600f, front)
+        }
+        canvas.restoreToCount(clipped)
+
+        // Outline and the terminal on the right
+        paint.style = Paint.Style.STROKE
+        paint.color = Colors.WHITE
+        paint.strokeWidth = 6f
+        canvas.drawRoundRect(3f, 3f, 517f, 233f, 40f, 40f, paint)
+        paint.strokeWidth = 10f
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(538f, 82f, 538f, 154f, paint)
+
+        // The percentage, with a dark edge so it reads on any color
+        val text = "$level%"
+        val usual = paint.typeface
+        paint.typeface = digits
+        paint.textSize = 134f
+        paint.textAlign = Paint.Align.CENTER
+        paint.strokeWidth = 7f
+        paint.color = Color.BLACK
+        canvas.drawText(text, 260f, 164f, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = Colors.WHITE
+        canvas.drawText(text, 260f, 164f, paint)
+        paint.textAlign = Paint.Align.LEFT
+        paint.typeface = usual
         canvas.restoreToCount(save)
+    }
+
+    /** The liquid up to a wavy edge around [x]. [shift] moves the wave along the edge, in wave periods. */
+    private fun drawWave(canvas: Canvas, x: Float, amp: Float, shift: Float, color: Int) {
+        wave.reset()
+        wave.moveTo(0f, 0f)
+        var y = 0f
+        while (y <= 236f) {
+            wave.lineTo(x + amp * sin(2.0 * PI * (y / 100f + shift)).toFloat(), y)
+            y += 4f
+        }
+        wave.lineTo(0f, 236f)
+        wave.close()
+        paint.color = color
+        canvas.drawPath(wave, paint)
     }
 
     private fun drawOther(canvas: Canvas, r: RectF) {
         when (mode) {
-            Mode.DONE -> drawLines(canvas, r, listOf("Unplug", "your", "device"), Colors.WHITE)
+            Mode.WAITING -> drawLines(canvas, r, listOf("Waiting", "for charger."), Colors.WHITE, 60f)
+            Mode.DONE -> drawLines(canvas, r, listOf("Unplug", "your", "device"), Colors.WHITE, 72f)
             Mode.HEAT -> {
                 // Slow pulse, one per wave period
                 val alpha = (170 + 85 * abs(sin(PI * time))).toInt()
-                drawLines(canvas, r, listOf("Device is", "overheating", "Please unplug"), Colors.RED, alpha)
+                drawLines(canvas, r, listOf("Device is", "overheating", "Please unplug"), Colors.RED, 58f, alpha)
             }
-            else -> drawLines(canvas, r, fullIn.split(" "), Colors.LIGHT)
+            else -> {
+                // "42m" shows as "42 m"; with hours, "1h 25m" goes on two lines
+                val lines = fullIn.split(" ")
+                val shown = if (lines.size == 1 && minutesOnly.matches(fullIn)) listOf(fullIn.dropLast(1) + " m") else lines
+                drawLines(canvas, r, shown, Colors.WHITE, 104f)
+            }
         }
     }
 
     /** Centered lines sharing one text size, the largest at which all of them fit. */
-    private fun drawLines(canvas: Canvas, r: RectF, lines: List<String>, color: Int, alpha: Int = 255) {
+    private fun drawLines(canvas: Canvas, r: RectF, lines: List<String>, color: Int, largest: Float, alpha: Int = 255) {
         paint.textSize = 100f
         var widest = 1f
         for (line in lines) widest = max(widest, paint.measureText(line))
-        val size = min(100f * r.width() / widest, r.height() / (lines.size * 0.92f))
+        // [largest] is in units of a 412-wide screen, so it looks the same on every phone
+        val cap = largest * min(width, height) / 412f
+        val size = minOf(cap, 100f * r.width() / widest, r.height() / (lines.size * 0.92f))
         paint.textSize = size
         paint.color = color
         paint.alpha = alpha

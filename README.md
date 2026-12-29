@@ -17,7 +17,7 @@ Open it on your phone and allow installing from this source if Android asks.
 
 Things to try:
 - **Tap once**: a small gear appears in the top right for two seconds. Tap it to open the **settings**.
-- **Drag sideways**: switches to "far away" mode, with a huge percentage and time left. Swipe again to go back.
+- **Drag sideways**: switches to "far away" mode, with a big animated battery and the time left. Swipe again to go back.
 - **Double tap** anywhere: turns the screen off (needs Shizuku to do it right away).
 - Turn the phone: everything rotates in place, and the settings gear stays at the top right.
 - A yellow, taller bolt appears when your phone charges at "top speed" (above about 40 W).
