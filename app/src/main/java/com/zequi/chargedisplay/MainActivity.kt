@@ -15,6 +15,8 @@ import android.os.SystemClock
 import android.text.format.DateFormat
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.WindowManager
 import android.widget.ScrollView
@@ -327,15 +329,6 @@ class MainActivity : Activity() {
                 return true
             }
 
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (e1 == null) return false
-                val dx = e2.x - e1.x
-                val dy = e2.y - e1.y
-                if (abs(dx) < dp(80) || abs(dx) < 1.5f * abs(dy)) return false
-                screen.toggleFar(if (dx > 0) 1f else -1f)
-                return true
-            }
-
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 doubleTapSleep()
                 return true
@@ -344,8 +337,62 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (!failed) gestures.onTouchEvent(ev)
+        if (failed) return super.dispatchTouchEvent(ev)
+        gestures.onTouchEvent(ev)
+        if (drag(ev)) return true
         return super.dispatchTouchEvent(ev)
+    }
+
+    private var touchX = 0f
+    private var touchY = 0f
+    private var dragging = false
+    private var dragFrom = 0f
+    private var speed: VelocityTracker? = null
+
+    /** Sideways dragging between the two modes. Returns true while the touch belongs to a drag. */
+    private fun drag(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchX = ev.x
+                touchY = ev.y
+                dragging = false
+                speed?.recycle()
+                speed = VelocityTracker.obtain()
+            }
+        }
+        val tracker = speed ?: return false
+        tracker.addMovement(ev)
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - touchX
+                if (!dragging && abs(dx) > slop && abs(dx) > 1.5f * abs(ev.y - touchY)) {
+                    dragging = true
+                    touchX = ev.x
+                    dragFrom = screen.startDrag()
+                    // The gear (or anything else under the finger) must not count this as a click
+                    val cancel = MotionEvent.obtain(ev)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                }
+                if (dragging) screen.dragTo(dragFrom + ev.x - touchX)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                // Lifting a second finger doesn't end the drag, lifting the first one does
+                if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP && ev.actionIndex != 0) return dragging
+                val was = dragging
+                if (was) {
+                    tracker.computeCurrentVelocity(1000)
+                    screen.endDrag(tracker.xVelocity, dp(400).toFloat())
+                }
+                dragging = false
+                tracker.recycle()
+                speed = null
+                return was
+            }
+        }
+        return dragging
     }
 
     /** Double tap turns the screen off right away, so the phone's own screen-off charging boost can kick in. */

@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
@@ -18,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 /**
  * Everything you see: the views, what text they show, and their animations.
@@ -39,20 +41,48 @@ class Screen(private val activity: Activity) {
     private val normalLayer: View = activity.findViewById(R.id.normalLayer)
     private var farMode = false
 
-    /** A sideways swipe switches modes: the old one slides out as the new one slides in. [direction]: 1 = right, -1 = left. */
-    fun toggleFar(direction: Float) {
-        farMode = !farMode
-        val incoming: View = if (farMode) far else normalLayer
-        val outgoing: View = if (farMode) normalLayer else far
+    // The two modes sit side by side and cycle: dragging either way brings in the other one
+
+    private val current: View get() = if (farMode) far else normalLayer
+    private val other: View get() = if (farMode) normalLayer else far
+
+    /** A finger started dragging sideways. Returns where the current mode is (it may still be sliding). */
+    fun startDrag(): Float {
+        current.animate().cancel()
+        other.animate().cancel()
+        return current.translationX
+    }
+
+    /** Moves both modes with the finger. [offset] is how far the current one is from its place. */
+    fun dragTo(offset: Float) {
         val width = shiftLayer.width.toFloat()
-        incoming.animate().cancel()
-        outgoing.animate().cancel()
-        // A second swipe during a slide carries on from where the views are
-        if (incoming.visibility != View.VISIBLE) incoming.translationX = -direction * width
-        incoming.visibility = View.VISIBLE
-        incoming.animate().translationX(0f).setDuration(Config.SLIDE_MS).start()
-        outgoing.animate().translationX(direction * width).setDuration(Config.SLIDE_MS)
-            .withEndAction { outgoing.visibility = View.INVISIBLE }
+        val x = offset.coerceIn(-width, width)
+        current.translationX = x
+        other.translationX = if (x > 0) x - width else x + width
+        current.visibility = View.VISIBLE
+        other.visibility = View.VISIBLE
+    }
+
+    /**
+     * The finger was lifted. A flick goes where it points; otherwise whichever mode covers
+     * more than half of the screen wins.
+     */
+    fun endDrag(velocity: Float, flickVelocity: Float) {
+        val width = shiftLayer.width.toFloat()
+        val x = current.translationX
+        val change = if (abs(velocity) > flickVelocity) velocity * x > 0 else abs(x) > width / 2f
+        val side = if (x > 0) 1f else -1f
+        val remaining = if (change) width - abs(x) else abs(x)
+        if (change) farMode = !farMode
+        // After a change, "other" is the mode that is leaving
+        val away = if (change) side * width else -side * width
+        val leaving = other
+        val time = (Config.SLIDE_MS * remaining / width).toLong().coerceAtLeast(100L)
+        current.animate().translationX(0f).setDuration(time)
+            .setInterpolator(DecelerateInterpolator()).start()
+        leaving.animate().translationX(away).setDuration(time)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { leaving.visibility = View.INVISIBLE }
             .start()
     }
 
