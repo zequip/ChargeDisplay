@@ -31,7 +31,6 @@ private const val SEEK = 2
 private const val PREVIOUS = 3
 private const val PLAY = 4
 private const val NEXT = 5
-private const val CAST = 6
 
 /** Media mode: cover art on the camera side, controls on the other, over a blurred copy of the cover. */
 class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
@@ -46,13 +45,13 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private val gray = Color.rgb(196, 196, 198)
 
-    // Where the controls block was last drawn, and its width in its own units
+    // The controls are drawn on a 627 x 498 grid (x from 731, y from 123), measured from the reference design.
+    // This is where that grid was last drawn.
     private var originX = 0f
     private var originY = 0f
     private var unit = 1f
-    private var blockW = 340f
-    private var gap = 36f
 
     private var held = NONE
     private var heldAt = 0f    // 0..1 while dragging a bar
@@ -139,32 +138,49 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         }
 
         val camera = max(w, h) * 0.05f
-        val first: RectF    // the half next to the camera
-        val second: RectF
-        when (rotationNow) {
-            Surface.ROTATION_90 -> { first = RectF(camera, 0f, w / 2f, h); second = RectF(w / 2f, 0f, w, h) }
-            Surface.ROTATION_270 -> { first = RectF(w / 2f, 0f, w - camera, h); second = RectF(0f, 0f, w / 2f, h) }
-            Surface.ROTATION_180 -> { first = RectF(0f, h / 2f, w, h - camera); second = RectF(0f, 0f, w, h / 2f) }
-            else -> { first = RectF(0f, camera, w, h / 2f); second = RectF(0f, h / 2f, w, h) }
+        val coverBox: RectF
+        val controlsBox: RectF
+        if (w > h) {
+            // Cover and controls are equally tall, 88 grid units apart, and centered together beside the camera
+            val k = min(h * 0.748f / 498f, (w - camera - h * 0.1f) / 1213f)
+            val left = (w - 1213f * k) / 2f
+            val top = (h - 498f * k) / 2f
+            val cameraRight = rotationNow == Surface.ROTATION_270
+            val x = if (cameraRight) left - camera / 2f else left + camera / 2f
+            val coverX = if (cameraRight) x + 715f * k else x
+            val controlsX = if (cameraRight) x else x + 586f * k
+            coverBox = RectF(coverX, top, coverX + 498f * k, top + 498f * k)
+            controlsBox = RectF(controlsX, top, controlsX + 627f * k, top + 498f * k)
+        } else {
+            // Cover and controls are equally wide, one in each half
+            val size = min(w * 0.84f, h * 0.4f)
+            val tall = size * 498f / 627f
+            val flipped = rotationNow == Surface.ROTATION_180
+            val upper = if (flipped) h * 0.25f else camera + (h / 2f - camera) / 2f
+            val lower = if (flipped) h / 2f + (h / 2f - camera) / 2f else h * 0.75f
+            val coverY = if (flipped) lower else upper
+            val controlsY = if (flipped) upper else lower
+            coverBox = RectF((w - size) / 2f, coverY - size / 2f, (w + size) / 2f, coverY + size / 2f)
+            controlsBox = RectF((w - size) / 2f, controlsY - tall / 2f, (w + size) / 2f, controlsY + tall / 2f)
         }
-        drawCover(canvas, first)
-        drawControls(canvas, second, w > h)
+        drawCover(canvas, coverBox)
+        drawControls(canvas, controlsBox)
         if (playing() && isShown) postInvalidateDelayed(500L)
     }
 
-    private fun drawCover(canvas: Canvas, r: RectF) {
-        val size = min(r.width(), r.height()) * 0.84f
-        val box = RectF(r.centerX() - size / 2f, r.centerY() - size / 2f, r.centerX() + size / 2f, r.centerY() + size / 2f)
-        val corner = size * 0.055f
+    private fun drawCover(canvas: Canvas, box: RectF) {
+        val size = box.width()
+        val corner = size * 0.045f
         val save = canvas.save()
-        canvas.rotate(spin, r.centerX(), r.centerY())
+        canvas.rotate(spin, box.centerX(), box.centerY())
         paint.style = Paint.Style.FILL
-        // Soft shadow: faint layers, each a bit larger than the last
-        val step = size * 0.008f
-        paint.color = Color.argb(14, 0, 0, 0)
-        for (i in 1..10) {
+        // A faint shadow: thin layers, each a bit larger than the last
+        val step = size * 0.005f
+        val drop = size * 0.012f
+        paint.color = Color.argb(7, 0, 0, 0)
+        for (i in 1..8) {
             val grow = i * step
-            canvas.drawRoundRect(box.left - grow, box.top - grow + step * 4, box.right + grow, box.bottom + grow + step * 4, corner + grow, corner + grow, paint)
+            canvas.drawRoundRect(box.left - grow, box.top - grow + drop, box.right + grow, box.bottom + grow + drop, corner + grow, corner + grow, paint)
         }
         path.reset()
         path.addRoundRect(box, corner, corner, Path.Direction.CW)
@@ -182,58 +198,52 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         canvas.restoreToCount(save)
     }
 
-    private fun drawControls(canvas: Canvas, r: RectF, land: Boolean) {
-        blockW = if (land) 440f else 340f
-        gap = if (land) 30f else 36f
-        val blockH = 202f + 3 * gap
-        unit = min(min(r.width() / (blockW + 30f), r.height() / (blockH + 20f)), min(width, height) / 394f)
-        originX = r.centerX() - blockW * unit / 2f
-        originY = r.centerY() - blockH * unit / 2f
+    private fun drawControls(canvas: Canvas, box: RectF) {
+        unit = box.width() / 627f
+        originX = box.left
+        originY = box.top
 
         val save = canvas.save()
-        canvas.rotate(spin, r.centerX(), r.centerY())
+        canvas.rotate(spin, box.centerX(), box.centerY())
         canvas.translate(originX, originY)
         canvas.scale(unit, unit)
+        canvas.translate(-731f, -123f)
 
-        // Volume row: speaker, bar, cast
         val info = player?.playbackInfo
         val volume = if (held == VOLUME) heldAt
         else if (info != null && info.maxVolume > 0) info.currentVolume.toFloat() / info.maxVolume else 0f
-        drawSpeaker(canvas, 0f, 4f)
-        drawBar(canvas, 40f, blockW - 38f, 11f, volume)
-        drawCast(canvas, blockW - 24f, 6f)
+        drawSpeaker(canvas)
+        drawBar(canvas, 822f, 1358f, 148f, volume)
 
-        var y = 32f + gap
         val meta = player?.metadata
-        line(canvas, meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Unknown title", y + 32f, 34f, true, Color.WHITE)
-        line(canvas, meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", y + 62f, 22f, false, Color.argb(150, 255, 255, 255))
+        line(canvas, meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Unknown title", 262f, 50f, true, Color.rgb(244, 244, 244))
+        line(canvas, meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 310f, 36f, false, Color.argb(115, 255, 255, 255))
 
-        y += 66f + gap
-        val mid = blockW / 2f
-        paint.color = Color.WHITE
-        paint.style = Paint.Style.FILL
-        triangle(canvas, mid - 116f, y + 32f, -26f)
-        triangle(canvas, mid - 90f, y + 32f, -26f)
-        triangle(canvas, mid + 90f, y + 32f, 26f)
-        triangle(canvas, mid + 116f, y + 32f, 26f)
+        // Previous and next are mirror images, so play/pause sits exactly between them
+        triangle(canvas, 815f, 854f, 23f)
+        triangle(canvas, 864f, 903f, 23f)
+        triangle(canvas, 1275f, 1236f, 23f)
+        triangle(canvas, 1226f, 1187f, 23f)
         if (playing()) {
-            canvas.drawRoundRect(mid - 22f, y + 6f, mid - 7f, y + 58f, 4f, 4f, paint)
-            canvas.drawRoundRect(mid + 7f, y + 6f, mid + 22f, y + 58f, 4f, 4f, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            canvas.drawRoundRect(1010f, 393f, 1037f, 487f, 9f, 9f, paint)
+            canvas.drawRoundRect(1053f, 393f, 1080f, 487f, 9f, 9f, paint)
         } else {
-            triangle(canvas, mid - 18f, y + 32f, 42f)
+            // Its weight is toward the back, so it starts a bit left of center to look centered
+            triangle(canvas, 1096f, 1020f, 43f)
         }
 
-        y += 64f + gap
         val total = duration()
         val now = if (held == SEEK) (heldAt * total).toLong() else position()
-        drawBar(canvas, 0f, blockW, y + 5f, if (total > 0) now.toFloat() / total else 0f)
-        text.typeface = Typeface.DEFAULT
-        text.textSize = 16f
-        text.color = Color.argb(180, 255, 255, 255)
+        drawBar(canvas, 731f, 1358f, 569f, if (total > 0) now.toFloat() / total else 0f)
+        text.typeface = Typeface.DEFAULT_BOLD
+        text.textSize = 27f
+        text.color = Color.argb(166, 255, 255, 255)
         text.textAlign = Paint.Align.LEFT
-        canvas.drawText(time(now), 0f, y + 34f, text)
+        canvas.drawText(time(now), 731f, 616f, text)
         text.textAlign = Paint.Align.RIGHT
-        if (total > 0) canvas.drawText("−" + time(total - now), blockW, y + 34f, text)
+        if (total > 0) canvas.drawText("−" + time(total - now), 1358f, 616f, text)
         canvas.restoreToCount(save)
     }
 
@@ -244,85 +254,71 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         text.textSize = size
         text.color = color
         text.textAlign = Paint.Align.CENTER
-        val fits = TextUtils.ellipsize(s, text, blockW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(fits, blockW / 2f, baseline, text)
+        val fits = TextUtils.ellipsize(s, text, 627f, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(fits, 1045f, baseline, text)
     }
 
+    /** A rounded bar, a little grayer than the buttons. */
     private fun drawBar(canvas: Canvas, from: Float, to: Float, y: Float, level: Float) {
         paint.style = Paint.Style.FILL
-        paint.color = Color.argb(64, 255, 255, 255)
-        canvas.drawRoundRect(from, y - 5f, to, y + 5f, 5f, 5f, paint)
+        paint.color = Color.argb(56, 255, 255, 255)
+        canvas.drawRoundRect(from, y - 10f, to, y + 10f, 10f, 10f, paint)
         val save = canvas.save()
-        canvas.clipRect(from, y - 5f, from + (to - from) * level.coerceIn(0f, 1f), y + 5f)
-        paint.color = Color.WHITE
-        canvas.drawRoundRect(from, y - 5f, to, y + 5f, 5f, 5f, paint)
+        canvas.clipRect(from, y - 10f, from + (to - from) * level.coerceIn(0f, 1f), y + 10f)
+        paint.color = gray
+        canvas.drawRoundRect(from, y - 10f, to, y + 10f, 10f, 10f, paint)
         canvas.restoreToCount(save)
     }
 
-    /** A triangle starting at [x], pointing right for a positive width and left for a negative one. */
-    private fun triangle(canvas: Canvas, x: Float, y: Float, w: Float) {
+    /** A button triangle with soft corners, from its flat side at [back] to its point at [tip]. */
+    private fun triangle(canvas: Canvas, back: Float, tip: Float, half: Float) {
         path.reset()
-        val back = if (w > 0) x else x - w
-        path.moveTo(back, y - 22f)
-        path.lineTo(back + w, y)
-        path.lineTo(back, y + 22f)
+        path.moveTo(back, 440f - half)
+        path.lineTo(tip, 440f)
+        path.lineTo(back, 440f + half)
         path.close()
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.FILL_AND_STROKE
+        paint.strokeWidth = 10f
+        paint.strokeJoin = Paint.Join.ROUND
         canvas.drawPath(path, paint)
     }
 
-    private fun drawSpeaker(canvas: Canvas, x: Float, y: Float) {
-        paint.color = Color.WHITE
-        paint.style = Paint.Style.FILL
+    private fun drawSpeaker(canvas: Canvas) {
+        paint.color = gray
+        paint.style = Paint.Style.FILL_AND_STROKE
+        paint.strokeWidth = 5f
+        paint.strokeJoin = Paint.Join.ROUND
         path.reset()
-        path.moveTo(x, y + 4f)
-        path.lineTo(x + 6f, y + 4f)
-        path.lineTo(x + 13f, y - 2f)
-        path.lineTo(x + 13f, y + 16f)
-        path.lineTo(x + 6f, y + 10f)
-        path.lineTo(x, y + 10f)
+        path.moveTo(745f, 141f)
+        path.lineTo(757f, 141f)
+        path.lineTo(772f, 129f)
+        path.lineTo(772f, 167f)
+        path.lineTo(757f, 155f)
+        path.lineTo(745f, 155f)
         path.close()
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.5f
-        canvas.drawArc(x + 9f, y + 1f, x + 20f, y + 13f, -60f, 120f, false, paint)
-        canvas.drawArc(x + 7f, y - 4f, x + 26f, y + 18f, -55f, 110f, false, paint)
-    }
-
-    /** The cast symbol. It doesn't do anything yet. */
-    private fun drawCast(canvas: Canvas, x: Float, y: Float) {
-        paint.color = Color.WHITE
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2f
-        path.reset()
-        path.moveTo(x + 2f, y + 3f)
-        path.lineTo(x + 2f, y)
-        path.lineTo(x + 22f, y)
-        path.lineTo(x + 22f, y + 16f)
-        path.lineTo(x + 14f, y + 16f)
-        canvas.drawPath(path, paint)
-        canvas.drawArc(x - 8f, y + 6f, x + 12f, y + 26f, -90f, 90f, false, paint)
-        canvas.drawArc(x - 4f, y + 10f, x + 8f, y + 22f, -90f, 90f, false, paint)
-        paint.style = Paint.Style.FILL
-        canvas.drawCircle(x + 3f, y + 15f, 2f, paint)
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawArc(768f, 134f, 790f, 162f, -55f, 110f, false, paint)
+        canvas.drawArc(766f, 126f, 802f, 170f, -52f, 104f, false, paint)
+        paint.strokeCap = Paint.Cap.BUTT
     }
 
     /** Which control is at this point of the view. */
     private fun controlAt(px: Float, py: Float): Int {
-        val x = (px - originX) / unit
-        val y = (py - originY) / unit
-        val mid = blockW / 2f
-        val buttons = 98f + 2 * gap
-        val bar = buttons + 64f + gap
+        val x = (px - originX) / unit + 731f
+        val y = (py - originY) / unit + 123f
         return when {
-            x < -12f || x > blockW + 12f -> NONE
-            y in -14f..36f -> if (x > blockW - 34f) CAST else if (x >= 30f) VOLUME else NONE
-            y in (buttons - 8f)..(buttons + 72f) -> when (x) {
-                in (mid - 150f)..(mid - 60f) -> PREVIOUS
-                in (mid - 45f)..(mid + 45f) -> PLAY
-                in (mid + 60f)..(mid + 150f) -> NEXT
+            x < 700f || x > 1390f -> NONE
+            y in 103f..193f -> if (x >= 800f) VOLUME else NONE
+            y in 370f..510f -> when (x) {
+                in 769f..949f -> PREVIOUS
+                in 960f..1130f -> PLAY
+                in 1141f..1321f -> NEXT
                 else -> NONE
             }
-            y in (bar - 16f)..(bar + 30f) -> SEEK
+            y in 530f..625f -> SEEK
             else -> NONE
         }
     }
@@ -332,7 +328,7 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val c = player ?: return false
-        val x = (event.x - originX) / unit
+        val x = (event.x - originX) / unit + 731f
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 held = controlAt(event.x, event.y)
@@ -362,9 +358,9 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     }
 
     private fun drag(c: MediaController, x: Float) {
-        if (held == SEEK) heldAt = (x / blockW).coerceIn(0f, 1f)
+        if (held == SEEK) heldAt = ((x - 731f) / 627f).coerceIn(0f, 1f)
         if (held == VOLUME) {
-            heldAt = ((x - 40f) / (blockW - 78f)).coerceIn(0f, 1f)
+            heldAt = ((x - 822f) / 536f).coerceIn(0f, 1f)
             val max = c.playbackInfo?.maxVolume ?: return
             c.setVolumeTo(Math.round(heldAt * max), 0)
         }
