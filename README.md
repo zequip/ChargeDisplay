@@ -25,12 +25,12 @@ Things to try:
 ## Settings
 The settings open by themselves the first time, and again when an update adds a new one.
 - **Overheating limit** (35-50 °C): the alarm, the overheating screen and the red temperature start here.
-- **Charging done** (80-100%): at this level the sound plays and the screen says you can unplug.
-  "Full in" counts down to it. At 100% you can also choose to charge ten more minutes first.
+- **Charging notification** (80-100%): at this level the sound plays and the screen says you can unplug.
+  "Full in" counts down to it. At 100% you can also choose to trickle charge for 10 more minutes first.
   If your phone stops charging at 80% (battery protection), choose 80%.
 - **Lock the phone when unplugged** (Shizuku): turns the screen off when you unplug.
   Once ticked, it can't be unticked while the phone is locked.
-- **Show debug info**: technical details. Please include them when you report a problem.
+- **Debug info**: technical details. Please include them when you report a problem.
 
 ## What you may need to allow
 - **Show on lock screen** (HyperOS: App info -> Other permissions). Lets the app stay visible when the phone is locked.
@@ -42,7 +42,7 @@ a few phone settings, and keeps one number (your overheating limit) on the phone
 
 ## Feedback
 Open an **Issue** on this page and fill in the form. The most useful thing you can add is the text
-from the debug window (Settings -> Show debug info).
+from the debug window (Settings -> Debug info).
 
 ## License
 MIT, see the `LICENSE` file: you may use, copy, change and share this app and its code, as long as you keep
@@ -73,7 +73,7 @@ Source files are in `app/src/main/java/com/zequi/chargedisplay` ... see the tabl
 
 ### Your own sounds
 Put sound files in the `sounds` folder: `overheat.mp3` (overheating limit reached) and
-`battery_full.mp3` (when the "Charging done" level is reached). Without them the phone's default sounds play.
+`battery_full.mp3` (when the "Charging notification" level is reached). Without them the phone's default sounds play.
 
 ### Releasing
 One-time setup: add four secrets (Settings -> Secrets and variables -> Actions): `KEYSTORE_BASE64`,
