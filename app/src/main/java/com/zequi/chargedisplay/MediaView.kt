@@ -3,6 +3,7 @@ package com.zequi.chargedisplay
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -25,6 +26,8 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
+private const val SHADOW_SQUARE = 160f
+private const val SHADOW_MARGIN = 48f
 private const val NONE = 0
 private const val VOLUME = 1
 private const val SEEK = 2
@@ -45,6 +48,7 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private val shadow = makeShadow()
     private val gray = Color.rgb(196, 196, 198)
 
     // The controls are drawn on a 627 x 498 grid (x from 731, y from 123), measured from the reference design.
@@ -113,6 +117,18 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         }
     }
 
+    /** A blurred rounded square, drawn once and then stretched behind the cover. */
+    private fun makeShadow(): Bitmap {
+        val side = (SHADOW_SQUARE + 2 * SHADOW_MARGIN).toInt()
+        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val brush = Paint(Paint.ANTI_ALIAS_FLAG)
+        brush.color = Color.argb(75, 0, 0, 0)
+        brush.maskFilter = BlurMaskFilter(SHADOW_MARGIN / 2f, BlurMaskFilter.Blur.NORMAL)
+        val end = SHADOW_MARGIN + SHADOW_SQUARE
+        Canvas(bitmap).drawRoundRect(SHADOW_MARGIN, SHADOW_MARGIN, end, end, 8f, 8f, brush)
+        return bitmap
+    }
+
     private fun playing() = player?.playbackState?.state == PlaybackState.STATE_PLAYING
 
     private fun duration() = player?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
@@ -174,14 +190,11 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         val save = canvas.save()
         canvas.rotate(spin, box.centerX(), box.centerY())
         paint.style = Paint.Style.FILL
-        // A faint shadow: thin layers, each a bit larger than the last
-        val step = size * 0.005f
-        val drop = size * 0.012f
-        paint.color = Color.argb(7, 0, 0, 0)
-        for (i in 1..8) {
-            val grow = i * step
-            canvas.drawRoundRect(box.left - grow, box.top - grow + drop, box.right + grow, box.bottom + grow + drop, corner + grow, corner + grow, paint)
-        }
+        // A wide, soft shadow that fades out with no visible end
+        val spread = size * SHADOW_MARGIN / SHADOW_SQUARE
+        val drop = size * 0.02f
+        paint.color = Color.BLACK
+        canvas.drawBitmap(shadow, null, RectF(box.left - spread, box.top - spread + drop, box.right + spread, box.bottom + spread + drop), paint)
         path.reset()
         path.addRoundRect(box, corner, corner, Path.Direction.CW)
         canvas.clipPath(path)
@@ -220,18 +233,18 @@ class MediaView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         line(canvas, meta?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "", 310f, 36f, false, Color.argb(115, 255, 255, 255))
 
         // Previous and next are mirror images, so play/pause sits exactly between them
-        triangle(canvas, 815f, 854f, 23f)
-        triangle(canvas, 864f, 903f, 23f)
-        triangle(canvas, 1275f, 1236f, 23f)
-        triangle(canvas, 1226f, 1187f, 23f)
+        triangle(canvas, 854f, 815f, 23f)
+        triangle(canvas, 903f, 864f, 23f)
+        triangle(canvas, 1187f, 1226f, 23f)
+        triangle(canvas, 1236f, 1275f, 23f)
         if (playing()) {
             paint.style = Paint.Style.FILL
             paint.color = Color.WHITE
             canvas.drawRoundRect(1010f, 393f, 1037f, 487f, 9f, 9f, paint)
             canvas.drawRoundRect(1053f, 393f, 1080f, 487f, 9f, 9f, paint)
         } else {
-            // Its weight is toward the back, so it starts a bit left of center to look centered
-            triangle(canvas, 1096f, 1020f, 43f)
+            // Same center as the pause bars
+            triangle(canvas, 1006f, 1084f, 43f)
         }
 
         val total = duration()
