@@ -119,6 +119,7 @@ class Placement(private val activity: Activity, private val screen: Screen) {
         applyLayout(l)
         screen.placeGear(rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)
         screen.far.setScreenRotation(rot)
+        screen.media.setScreenRotation(rot)
         if (rot != rotation) {
             val old = rotation
             rotation = rot
@@ -132,6 +133,7 @@ class Placement(private val activity: Activity, private val screen: Screen) {
         if (d > 180) d -= 360
         if (d <= -180) d += 360
         screen.far.spinFrom(d.toFloat())
+        screen.media.spinFrom(d.toFloat())
         for (v in listOf(screen.clockBlock, screen.footerBlock, screen.boltBox, screen.pctText, screen.wattText)) {
             v.rotation = d.toFloat()
             v.animate()

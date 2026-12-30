@@ -39,28 +39,50 @@ class Screen(private val activity: Activity) {
     val gear: ImageView = activity.findViewById(R.id.gear)
     val far: FarView = activity.findViewById(R.id.far)
     private val normalLayer: View = activity.findViewById(R.id.normalLayer)
-    private var farMode = false
+    val media: MediaView = activity.findViewById(R.id.media)
 
-    // The two modes sit side by side and cycle: dragging either way brings in the other one
+    // The modes sit side by side and cycle: normal, far away, and media while something plays
+    private var current: View = normalLayer
+    private var incoming: View? = null
+    private var hasMedia = false
 
-    private val current: View get() = if (farMode) far else normalLayer
-    private val other: View get() = if (farMode) normalLayer else far
+    val mediaShown: Boolean get() = current === media
+
+    private fun pages() = if (hasMedia) listOf(normalLayer, far, media) else listOf(normalLayer, far)
+
+    /** Media mode joins or leaves the rotation. */
+    fun setMediaAvailable(available: Boolean) {
+        hasMedia = available
+        if (available || current !== media || incoming != null) return
+        media.visibility = View.INVISIBLE
+        current = normalLayer
+        current.translationX = 0f
+        current.visibility = View.VISIBLE
+        graph.alpha = 1f
+    }
 
     /** A finger started dragging sideways. Returns where the current mode is (it may still be sliding). */
     fun startDrag(): Float {
-        current.animate().cancel()
-        other.animate().cancel()
+        for (v in listOf(normalLayer, far, media)) v.animate().cancel()
         return current.translationX
     }
 
-    /** Moves both modes with the finger. [offset] is how far the current one is from its place. */
+    /** Moves the modes with the finger. [offset] is how far the current one is from its place. */
     fun dragTo(offset: Float) {
         val width = shiftLayer.width.toFloat()
         val x = offset.coerceIn(-width, width)
+        val list = pages()
+        val step = if (x > 0) list.size - 1 else 1
+        val next = list[(list.indexOf(current) + step) % list.size]
+        for (v in listOf(normalLayer, far, media)) if (v !== current && v !== next) v.visibility = View.INVISIBLE
+        incoming = next
         current.translationX = x
-        other.translationX = if (x > 0) x - width else x + width
+        next.translationX = if (x > 0) x - width else x + width
         current.visibility = View.VISIBLE
-        other.visibility = View.VISIBLE
+        next.visibility = View.VISIBLE
+        // The graph is not part of media mode: it fades as media comes in
+        val part = abs(x) / width
+        graph.alpha = if (current === media) part else if (next === media) 1f - part else 1f
     }
 
     /**
@@ -68,15 +90,16 @@ class Screen(private val activity: Activity) {
      * more than half of the screen wins.
      */
     fun endDrag(velocity: Float, flickVelocity: Float) {
+        val next = incoming ?: return
+        incoming = null
         val width = shiftLayer.width.toFloat()
         val x = current.translationX
         val change = if (abs(velocity) > flickVelocity) velocity * x > 0 else abs(x) > width / 2f
         val side = if (x > 0) 1f else -1f
         val remaining = if (change) width - abs(x) else abs(x)
-        if (change) farMode = !farMode
-        // After a change, "other" is the mode that is leaving
+        val leaving = if (change) current else next
+        if (change) current = next
         val away = if (change) side * width else -side * width
-        val leaving = other
         val time = (Config.SLIDE_MS * remaining / width).toLong().coerceAtLeast(100L)
         current.animate().translationX(0f).setDuration(time)
             .setInterpolator(DecelerateInterpolator()).start()
@@ -84,6 +107,7 @@ class Screen(private val activity: Activity) {
             .setInterpolator(DecelerateInterpolator())
             .withEndAction { leaving.visibility = View.INVISIBLE }
             .start()
+        graph.alpha = if (current === media) 0f else 1f
     }
 
     private val date: TextView = activity.findViewById(R.id.date)

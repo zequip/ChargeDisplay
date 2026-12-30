@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var settings: AppSettings
     private lateinit var reader: BatteryReader
     private lateinit var sounds: Sounds
+    private lateinit var mediaReader: MediaReader
     private lateinit var screen: Screen
     private lateinit var placement: Placement
     private var shizuku: ShizukuHelper? = null
@@ -106,6 +107,7 @@ class MainActivity : Activity() {
         settings = AppSettings(this)
         reader = BatteryReader(this)
         sounds = Sounds(this)
+        mediaReader = MediaReader(this)
         screen = Screen(this)
         placement = Placement(this, screen)
 
@@ -240,6 +242,10 @@ class MainActivity : Activity() {
         val now = Date()
         screen.setClock(dateFmt.format(now), hourFmt.format(now), minuteFmt.format(now))
 
+        val player = mediaReader.read(screen.mediaShown)
+        screen.setMediaAvailable(player != null)
+        screen.media.show(player)
+
         val target = settings.notifyPercent
         val r = reader.read(target) ?: return
         screen.setPercent(r.pct)
@@ -338,18 +344,25 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (failed) return super.dispatchTouchEvent(ev)
+        // Touches on the media controls go straight to them: no swipe, gear or double tap
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            onControl = screen.mediaShown && screen.media.translationX == 0f &&
+                screen.media.isControl(ev.x - screen.shiftLayer.translationX, ev.y - screen.shiftLayer.translationY)
+        }
+        if (onControl) return super.dispatchTouchEvent(ev)
         gestures.onTouchEvent(ev)
         if (drag(ev)) return true
         return super.dispatchTouchEvent(ev)
     }
 
+    private var onControl = false
     private var touchX = 0f
     private var touchY = 0f
     private var dragging = false
     private var dragFrom = 0f
     private var speed: VelocityTracker? = null
 
-    /** Sideways dragging between the two modes. Returns true while the touch belongs to a drag. */
+    /** Sideways dragging between the modes. Returns true while the touch belongs to a drag. */
     private fun drag(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

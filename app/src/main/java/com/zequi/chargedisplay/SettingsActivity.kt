@@ -1,5 +1,6 @@
 package com.zequi.chargedisplay
 
+import android.content.Intent
 import android.app.Activity
 import android.app.KeyguardManager
 import android.graphics.Color
@@ -127,6 +128,15 @@ class SettingsActivity : Activity() {
     }
 
     private fun addPhoneOptions(col: LinearLayout) {
+        section(col, "Media mode")
+        val access = Button(this)
+        access.text = "Allow media controls"
+        access.setOnClickListener {
+            startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        col.addView(access)
+        col.addView(text("Needs notification access to see what is playing.", 13f, Colors.GRAY))
+
         section(col, "Shizuku option")
         val ready = ShizukuHelper.isReady()
         if (!ready) {
